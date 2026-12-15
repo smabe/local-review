@@ -45,3 +45,6 @@ qwen38-t0-r3	3	4	767	3	3	0	import_after_guard,migrate_discard,export_exit0		2026
 qwen38-t0-r6	1	4	745	5	5	0	import_after_guard,migrate_discard,cache_evict,export_exit0,export_default_ns		2026-08-20	40cf4941b7dc		
 qwen38-t0-r6	2	4	774	5	5	0	import_after_guard,migrate_discard,cache_evict,export_exit0,export_default_ns		2026-08-21	40cf4941b7dc		
 qwen38-t0-r6	3	4	820	5	5	0	import_after_guard,migrate_discard,cache_evict,export_exit0,export_default_ns		2026-08-21	40cf4941b7dc		
+qwen4-mlx	1	4	53	4	3	1	migrate_discard,cache_evict,export_exit0		2026-12-15	1401a6493789		
+qwen4-mlx	2	4	66	4	4	0	import_after_guard,migrate_discard,cache_evict,export_exit0		2026-12-15	1401a6493789		
+qwen4-mlx	3	4	48	4	3	1	migrate_discard,import_after_guard,cache_evict		2026-12-15	1401a6493789		

@@ -77,6 +77,9 @@ relocate() {
         run_verify.sh)  _fixtures="verify cases base" ;;
         *)              _fixtures="" ;;
     esac
+    case "$_runner" in
+        run_eval.sh|run_bigdiff.sh) _fixtures="$_fixtures lms_lifecycle.sh" ;;
+    esac
     for _f in $_fixtures; do
         ln -s "$ROOT/bench/$_f" "$_ws/bench/$_f"
     done
@@ -685,6 +688,133 @@ if [ "$(field "$VS_TSV" 2 13)" = "1" ] && [ "$(field "$VS_TSV" 2 14)" = "1" ]; t
 else
     bad "surviving-finding run recorded vsurv='$(field "$VS_TSV" 2 13)' vtotal='$(field "$VS_TSV" 2 14)', expected 1 and 1"
 fi
+
+# --- an LM Studio model is loaded once per batch -----------------------------
+
+# review.sh unloads any model it loaded itself, so a batch that leaves loading
+# to it pays a full load per run and records that load in `secs`. The stub lms
+# keeps one resident model in a file and logs every load and unload; the stub
+# review logs which model was resident when it ran. HOME is redirected because
+# the model lock lives under it, and the real lock must never be touched here.
+LSTUBS="$TMP/lifecycle-stubs"; mkdir -p "$LSTUBS"
+cat > "$LSTUBS/lms" <<'LMSSTUB'
+#!/usr/bin/env bash
+case "$1" in
+  server) printf 'The server is running on port 1234.\n' ;;
+  ps)     printf 'IDENTIFIER MODEL\n'; cat "$LMS_STATE" 2>/dev/null ;;
+  load)   echo "$*" >> "$LMS_LOG"
+          if [ -n "${STUB_LOAD_FAILS:-}" ]; then echo "guardrail refused" >&2; exit 1; fi
+          echo "$2 IDLE" > "$LMS_STATE" ;;
+  unload) echo "$*" >> "$LMS_LOG"
+          if [ -n "${STUB_UNLOAD_FAILS:-}" ]; then exit 1; fi
+          : > "$LMS_STATE" ;;
+esac
+exit 0
+LMSSTUB
+chmod +x "$LSTUBS/lms"
+cat > "$TMP/stub-lifecycle.sh" <<'LSTUB'
+#!/usr/bin/env bash
+CONTEXT_LENGTH=49152
+echo "run $(awk 'NR==1{print $1}' "$LMS_STATE" 2>/dev/null)" >> "$LMS_LOG"
+if [ -n "${STUB_HANG:-}" ]; then sleep 30; fi
+echo "local-review: audit: 1/1 tool calls ok, 0 defect(s), 9 tokens peak" >&2
+echo "No findings."
+LSTUB
+
+# lifecycle_batch <workspace> <runner> <runs> — one lmstudio batch of model m-1.
+lifecycle_batch() {
+    (
+        export PATH="$LSTUBS:$PATH" HOME="$1/home"
+        export LMS_STATE="$1/lms.state" LMS_LOG="$1/lms.log"
+        export LOCAL_REVIEW_EVAL_CASES="offbyone"
+        bash "$1/bench/$2" lmstudio m-1 "$3" life-label
+    ) >> "$1/driver.log" 2>&1
+}
+lifecycle_ws() {
+    relocate "$2" "$1"; mkdir -p "$1/home"; : > "$1/lms.log"
+    cp "$TMP/stub-lifecycle.sh" "$1/scripts/review.sh"
+}
+# The log as one line, so an assertion covers the order as well as the counts.
+lifecycle_log() { tr '\n' '|' < "$1/lms.log"; }
+LOAD1="unload --all|load m-1 --yes --context-length 49152 --parallel 1|"
+
+for _runner in run_eval.sh run_bigdiff.sh; do
+    WS="$TMP/life-once-$_runner"; lifecycle_ws "$WS" "$_runner"
+    lifecycle_batch "$WS" "$_runner" 3; rc=$?
+    if [ "$rc" -eq 0 ]; then ok; else bad "$_runner lmstudio batch exited $rc (see $WS/driver.log)"; fi
+    got="$(lifecycle_log "$WS")"
+    if [ "$got" = "${LOAD1}run m-1|run m-1|run m-1|unload m-1|" ]; then ok; else
+        bad "$_runner should load once, run three times, unload once; got: $got"; fi
+    if [ ! -e "$WS/home/.cache/local-review/model.lock" ]; then ok; else
+        bad "$_runner left the model lock behind"; fi
+
+    # Every row is already recorded, so there is nothing to load a model for.
+    : > "$WS/lms.log"
+    lifecycle_batch "$WS" "$_runner" 3
+    if [ -z "$(lifecycle_log "$WS")" ]; then ok; else
+        bad "$_runner touched the model with nothing to dispatch: $(lifecycle_log "$WS")"; fi
+
+    # A model the operator loaded is theirs: used, and left resident.
+    WS="$TMP/life-resident-$_runner"; lifecycle_ws "$WS" "$_runner"
+    echo "m-1 IDLE" > "$WS/lms.state"
+    lifecycle_batch "$WS" "$_runner" 2
+    if [ "$(lifecycle_log "$WS")" = "run m-1|run m-1|" ]; then ok; else
+        bad "$_runner should leave an already-loaded model alone; got: $(lifecycle_log "$WS")"; fi
+
+    # A longer name containing this one is a different model.
+    WS="$TMP/life-substring-$_runner"; lifecycle_ws "$WS" "$_runner"
+    echo "m-1-mtp IDLE" > "$WS/lms.state"
+    lifecycle_batch "$WS" "$_runner" 1
+    if [ "$(lifecycle_log "$WS")" = "${LOAD1}run m-1|unload m-1|" ]; then ok; else
+        bad "$_runner took m-1-mtp for m-1; got: $(lifecycle_log "$WS")"; fi
+
+    # A timed-out generation may have wedged the engine, so the next run gets a
+    # fresh load, as it did when every run loaded its own.
+    WS="$TMP/life-timeout-$_runner"; lifecycle_ws "$WS" "$_runner"
+    ( export STUB_HANG=1 LOCAL_REVIEW_EVAL_TIMEOUT=1 LOCAL_REVIEW_BIGDIFF_TIMEOUT=1
+      lifecycle_batch "$WS" "$_runner" 2 )
+    if [ "$(lifecycle_log "$WS")" = "${LOAD1}run m-1|${LOAD1}run m-1|unload m-1|" ]; then ok; else
+        bad "$_runner should reload after a timeout; got: $(lifecycle_log "$WS")"; fi
+
+    # The reset did not take: the suspect engine is still resident, so going on
+    # would measure it. The timed-out run keeps its row; the batch stops.
+    WS="$TMP/life-stuck-$_runner"; lifecycle_ws "$WS" "$_runner"
+    ( export STUB_HANG=1 STUB_UNLOAD_FAILS=1 LOCAL_REVIEW_EVAL_TIMEOUT=1 LOCAL_REVIEW_BIGDIFF_TIMEOUT=1
+      lifecycle_batch "$WS" "$_runner" 2 ); rc=$?
+    if [ "$rc" -eq 75 ] && [ "$(grep -c '^run ' "$WS/lms.log")" = "1" ]; then ok; else
+        bad "$_runner kept measuring after a failed reset (exit $rc): $(lifecycle_log "$WS")"; fi
+
+    # An operator's resident model is never reset, even after a timeout.
+    WS="$TMP/life-resident-timeout-$_runner"; lifecycle_ws "$WS" "$_runner"
+    echo "m-1 IDLE" > "$WS/lms.state"
+    ( export STUB_HANG=1 LOCAL_REVIEW_EVAL_TIMEOUT=1 LOCAL_REVIEW_BIGDIFF_TIMEOUT=1
+      lifecycle_batch "$WS" "$_runner" 2 )
+    if [ "$(lifecycle_log "$WS")" = "run m-1|run m-1|" ]; then ok; else
+        bad "$_runner evicted the operator's model after a timeout: $(lifecycle_log "$WS")"; fi
+
+    # A model that will not load is infrastructure: one abort row, no run row,
+    # so the identical command still dispatches everything.
+    WS="$TMP/life-noload-$_runner"; lifecycle_ws "$WS" "$_runner"
+    ( export STUB_LOAD_FAILS=1; lifecycle_batch "$WS" "$_runner" 2 ); rc=$?
+    case "$_runner" in run_eval.sh) _t=results.tsv ;; *) _t=results-bigdiff.tsv ;; esac
+    if [ "$rc" -eq 75 ] && [ "$(wc -l < "$WS/bench/$_t" | tr -d ' ')" = "2" ] \
+       && grep -q 'abort.*LOAD-FAILED' "$WS/bench/$_t"; then ok; else
+        bad "$_runner recorded runs for a model that never loaded (exit $rc, see $WS/driver.log)"; fi
+    : > "$WS/lms.log"
+    lifecycle_batch "$WS" "$_runner" 2
+    if [ "$(lifecycle_log "$WS")" = "${LOAD1}run m-1|run m-1|unload m-1|" ]; then ok; else
+        bad "$_runner did not resume after a failed load; got: $(lifecycle_log "$WS")"; fi
+
+    # Another review holds the model: evicting it would kill that review.
+    WS="$TMP/life-locked-$_runner"; lifecycle_ws "$WS" "$_runner"
+    mkdir -p "$WS/home/.cache/local-review/model.lock"
+    echo "other IDLE" > "$WS/lms.state"
+    lifecycle_batch "$WS" "$_runner" 1
+    if [ "$(lifecycle_log "$WS")" = "run other|" ]; then ok; else
+        bad "$_runner touched a model another review holds; got: $(lifecycle_log "$WS")"; fi
+    if [ -d "$WS/home/.cache/local-review/model.lock" ]; then ok; else
+        bad "$_runner removed a model lock it did not create"; fi
+done
 
 # --- mixed width survives every reader ---------------------------------------
 

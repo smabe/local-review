@@ -184,10 +184,12 @@ mkdir -p "$EVAL_DIR/logs"
 # copy asserting it reached dispatch.
 RESULTS_LOCK="$RESULTS.lock"
 LOCK_HELD=""
+. "$EVAL_DIR/lms_lifecycle.sh" || { echo "run_eval.sh: cannot read lms_lifecycle.sh" >&2; exit 2; }
 # Every branch is a full `if`, never a `&&` chain: bash adopts the trap's LAST
 # command status, so a trailing failed test would rewrite this batch's exit code
 # and void the contract bench/README.md documents for it.
 release_lock() {
+  release_batch_model
   if [ -n "$LOCK_HELD" ]; then rm -rf "$LOCK_HELD"; fi
 }
 trap release_lock EXIT
@@ -465,6 +467,7 @@ for run in $(seq 1 "$RUNS"); do
     # dispatched: an attempt refused here must leave no artifact that could be
     # mistaken for a run, and no per-run row at all.
     probe_server || abort_infra SERVER-DOWN ""
+    ensure_batch_model || abort_infra LOAD-FAILED ""
 
     expected_exit=""; marker=""
     while IFS='=' read -r k v; do
@@ -517,6 +520,7 @@ for run in $(seq 1 "$RUNS"); do
     kill "$killer" 2>/dev/null; wait "$killer" 2>/dev/null
     secs=$(( $(date +%s) - t0 ))
     if [ -f "$log.timeout" ]; then rc=124; rm -f "$log.timeout"; fi
+    if [ "$rc" -eq 124 ]; then reset_batch_model; fi
 
     # Classified as early as the rc allows, so a refusal aborts before any of
     # the scraping below can dress it up as a measurement.

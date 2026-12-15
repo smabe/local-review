@@ -115,8 +115,10 @@ mkdir -p "$EVAL_DIR/logs"
 # asserting it reached dispatch.
 RESULTS_LOCK="$RESULTS.lock"
 LOCK_HELD=""
+. "$EVAL_DIR/lms_lifecycle.sh" || { echo "run_bigdiff.sh: cannot read lms_lifecycle.sh" >&2; exit 2; }
 # Every branch a full `if`: bash adopts the trap's LAST command status.
 release_lock() {
+  release_batch_model
   if [ -n "$LOCK_HELD" ]; then rm -rf "$LOCK_HELD"; fi
 }
 trap release_lock EXIT
@@ -346,6 +348,7 @@ for run in $(seq 1 "$RUNS"); do
   # Before the fixture is reset, before a log exists, before anything is
   # dispatched: a refused attempt leaves no artifact and no per-run row.
   probe_server || abort_infra SERVER-DOWN ""
+  ensure_batch_model || abort_infra LOAD-FAILED ""
 
   # reset --hard, not checkout: the previous run's `git add -N` leaves the two
   # new files as index entries, which `clean` will not remove and `git apply`
@@ -397,6 +400,7 @@ for run in $(seq 1 "$RUNS"); do
   kill "$killer" 2>/dev/null; wait "$killer" 2>/dev/null
   secs=$(( $(date +%s) - t0 ))
   if [ -f "$log.timeout" ]; then rc=124; rm -f "$log.timeout"; fi
+  if [ "$rc" -eq 124 ]; then reset_batch_model; fi
 
   # Classified before anything is scraped or scored, so a refusal aborts before
   # the columns below can dress it up as a measurement.

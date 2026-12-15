@@ -66,6 +66,16 @@ Six known bugs: three planted, two discovered during validation and adopted, and
 Serve the model first (`scripts/llama_server.sh`); the runners do not manage
 llama-server lifecycle.
 
+For `lmstudio` arms, `run_eval.sh` and `run_bigdiff.sh` load the model once
+before the first run and unload it when the batch ends (`lms_lifecycle.sh`). A
+model that was already loaded is used as it is and left loaded. After a run
+times out, a model the batch loaded is reloaded, because the killed generation
+may have wedged the engine; one you had loaded yourself is not, so check it by
+hand if timeouts repeat. A load that fails stops the batch with exit `75`. `secs` therefore excludes the load. LM Studio rows written before
+this, up to and including the `qwen4-mlx*` labels, include a load in every run
+unless the model was already resident: 8–12 s each for Qwen4, so do not compare
+`secs` across that boundary without allowing for it.
+
 ```bash
 bench/run_eval.sh    llamaserver qwen38-gguf-nothink 2 my-arm-label   # default 5 cases x2
 LOCAL_REVIEW_EVAL_CASES="removedguard" LOCAL_REVIEW_EVAL_ARGS="--rounds 5" \
@@ -235,6 +245,7 @@ row means what it says.
   | *(empty)* | a clean measurement — every other cell means what it says | per run |
   | `SERVER-DOWN` | nothing answered the reachability probe, or `review.sh` refused because LM Studio's server was down | **one terminal row, batch aborts** |
   | `LOCKED` | another local review holds the model | **one terminal row, batch aborts** |
+  | `LOAD-FAILED` | LM Studio would not load the model, or would not unload it for the reload after a timeout | **one terminal row, batch aborts** |
   | `EMPTY-LOG` | the run finished but its transcript is empty | per run |
   | `SCORE-ERROR` | the transcript exists and `score_bigdiff.py` crashed on it | per run |
   | `TIMEOUT` | the watchdog fired (`run_verify.sh` only) | per run |
@@ -333,7 +344,7 @@ Distinct from the `exit` column, which is `review.sh`'s.
 |---|---|---|
 | `0` | the batch ran to the end | read the rows |
 | `2` | refused before dispatch — unknown case name, drifted fixture marker, unappliable patch, no working checksum tool, or rows already recorded under this label that were measured with a different script | **do not resume**; the fixture, the environment or the label is invalid and re-running the same command changes nothing |
-| `75` | infrastructure — the server stopped answering, another review holds the model, or another batch holds this results file. Nothing was recorded beyond at most one terminal row | fix the cause and **re-run the identical command** |
+| `75` | infrastructure — the server stopped answering, LM Studio would not load the model, another review holds the model, or another batch holds this results file. Nothing was recorded beyond at most one terminal row | fix the cause and **re-run the identical command** |
 
 `75` is `EX_TEMPFAIL` from `sysexits.h`, chosen so that "retryable" and "do not
 retry" can never be confused for one another. `run_ctx_tiers.sh` stops the whole
