@@ -1,0 +1,22 @@
+diff --git a/store.py b/store.py
+--- a/store.py
++++ b/store.py
+@@ -28,10 +28,17 @@
+         return [k for k in self._data if k.startswith(prefix)]
+ 
+     def _flush(self):
++        data = {}
++        for key, value in self._data.items():
++            try:
++                json.dumps(value)
++            except (TypeError, ValueError):
++                continue
++            data[key] = value
+         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path) or ".")
+         try:
+             with os.fdopen(fd, "w") as fh:
+-                json.dump(self._data, fh)
++                json.dump(data, fh)
+             os.replace(tmp, self.path)
+         except BaseException:
+             if os.path.exists(tmp):

@@ -1,0 +1,11 @@
+--- a/scripts/review.sh
++++ b/scripts/review.sh
+@@ -380,7 +380,7 @@
+ else
+   OPENING="Review the uncommitted changes in this repository for correctness bugs."
+   METHOD="
+-Method: as you read each changed function, first determine that function's purpose — what it is supposed to do, judged from its name, docstring, comments, and callers — and only then judge its added or edited lines against that purpose. A line that contradicts its own function's purpose is a defect, even when the line looks correct on its own. Do this silently while reading; keep any deliberation brief, and spend your output on the verdict itself."
++Method: as you read each changed function, first determine that function's purpose — what it is supposed to do, judged from its name, docstring, comments, and callers — and only then judge its added or edited lines against that purpose. A line that contradicts its own function's purpose is a defect, even when the line looks correct on its own. A comment says what the author intended; it does not make the result correct. If the code does exactly what its comment says and a caller still ends up with lost data or a wrong result, that is a defect. Do this silently while reading; keep any deliberation brief, and spend your output on the verdict itself."
+ fi
+ 
+ PROMPT="${OPENING}${METHOD}

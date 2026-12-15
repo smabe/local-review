@@ -1,0 +1,14 @@
+--- a/scripts/review.sh
++++ b/scripts/review.sh
+@@ -433,7 +433,11 @@
+   FDIR=$(mktemp -d "${TMPDIR:-/tmp}/local-review-findings.XXXXXX") || die "could not create a temp dir"
+ fi
+ RC=0
++TREE_BEFORE=$(git diff HEAD | git hash-object --stdin)
+ run_pi >"$RAW" || RC=$?
++TREE_AFTER=$(git diff HEAD | git hash-object --stdin)
++{ echo "## $(date +%T) tracked=$([ "$TREE_BEFORE" = "$TREE_AFTER" ] && echo same || echo CHANGED)"
++  git status --porcelain --ignored; } >> "${ARM_TRACE:?}"
+ 
+ # --json hands back the raw evidence, but still gets audited: a zero-tool-call
+ # run is exactly what someone reaches for --json to detect.

@@ -7,6 +7,12 @@
 > was not shipped (`docs/thinking-off.md`). The scores stand; the label and
 > the "~40% less latency" explanation in "Why thinking is OFF" do not.
 > The text below is kept as written.
+>
+> **Correction, 2026-12-15.** "Only Qwen3.8 and the frontier baseline catch the
+> swallowed-error/data-loss case" is not supported. A `swallow` catch was
+> credited whenever the planted line was quoted, and that line also carries a
+> lesser bug. Of the 15 credited rows that still have a transcript, one describes
+> the data loss (`docs/qwen4-prompting.md`).
 
 Decision record, 2026-08-18. Everything numeric here is reproducible from
 `bench/` (`results.tsv` for the per-run rows, `run_eval.sh` to rerun an arm);

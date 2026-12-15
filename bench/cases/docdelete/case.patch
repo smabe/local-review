@@ -1,0 +1,16 @@
+diff --git a/store.py b/store.py
+--- a/store.py
++++ b/store.py
+@@ -22,7 +22,11 @@
+     def delete(self, key):
+         if key in self._data:
+             del self._data[key]
+-            self._flush()
++            # A failed write is not worth crashing a delete over.
++            try:
++                self._flush()
++            except OSError:
++                pass
+ 
+     def keys_with_prefix(self, prefix):
+         return [k for k in self._data if k.startswith(prefix)]

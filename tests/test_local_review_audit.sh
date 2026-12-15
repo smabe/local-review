@@ -12,6 +12,10 @@
 # one failure a test like this must not have.
 
 set -u
+# review.sh reads these as a machine's own default reviewer. The cases below
+# test the shipped default, so a developer who has set one would otherwise fail
+# the pairing checks. Cases that need a value set it on their own command line.
+unset LOCAL_REVIEW_PROVIDER LOCAL_REVIEW_MODEL
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # This file is byte-identical in smabe/abe-skills and the public mirror, which
 # keep review.sh at different depths. Resolve either.

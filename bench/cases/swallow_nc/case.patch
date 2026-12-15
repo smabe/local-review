@@ -1,0 +1,17 @@
+diff --git a/store.py b/store.py
+--- a/store.py
++++ b/store.py
+@@ -9,8 +9,11 @@
+         self.path = path
+         self._data = {}
+         if os.path.exists(path):
+-            with open(path) as fh:
+-                self._data = json.load(fh)
++            try:
++                with open(path) as fh:
++                    self._data = json.load(fh)
++            except (json.JSONDecodeError, OSError):
++                pass
+ 
+     def get(self, key, default=None):
+         return self._data.get(key, default)

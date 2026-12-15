@@ -1,0 +1,17 @@
+diff --git a/store.py b/store.py
+--- a/store.py
++++ b/store.py
+@@ -27,8 +27,12 @@
+     def keys_with_prefix(self, prefix):
+         return [k for k in self._data if k.startswith(prefix)]
+ 
++    def _tempfile(self):
++        """Open a temp file beside the store, so os.replace stays on one filesystem."""
++        return tempfile.mkstemp(dir=os.path.dirname(self.path) or ".")
++
+     def _flush(self):
+-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path) or ".")
++        fd, tmp = self._tempfile()
+         try:
+             with os.fdopen(fd, "w") as fh:
+                 json.dump(self._data, fh)

@@ -8,7 +8,7 @@ audit, the engine, and the exit contract, because those are what actually ship.
 
 ## The two suites
 
-**Small cases** (`cases/`, seven of them) measure whether a specific defect class
+**Small cases** (`cases/`) measure whether a specific defect class
 is found when the diff is small enough that nothing can hide. Five plant one bug
 each; `clean` is a genuinely clean refactor that measures fabrication; and
 `stalecomment` plants no code bug at all — its defect is a stale docstring over
@@ -16,7 +16,9 @@ a correct, intended change. The default run covers the original five;
 `removedguard` and `stalecomment` run via the `LOCAL_REVIEW_EVAL_CASES`
 override below (`removedguard` added 2026-08-18 for the angle-B experiment —
 `docs/angle-removed-behavior.md`; `stalecomment` added the same day for the
-stale-comment angle that SHIPPED — `docs/angle-stale-comment.md`).
+stale-comment angle that SHIPPED — `docs/angle-stale-comment.md`). The `doc*` cases pair code with a comment that
+excuses it, `*_nc` are the same changes without the comment, and `clean*` are
+further harmless changes (`docs/qwen4-prompting.md`, `docs/qwen4-loose-harness.md`).
 
 | case | file | the defect | why it is here |
 |---|---|---|---|
@@ -227,6 +229,9 @@ a convention, and this paragraph is the convention.
 - **found** is the catch: the planted line was quoted in a `QUOTE:` line AND the
   run exited 4. **found_any** drops the exit requirement, so the gap between
   them is "correct finding inside a verdict the tool could not trust".
+  It checks the quote, not the reasoning: on `swallow` the planted line also has
+  a lesser real bug, and most credited rows report that one. Read the transcripts
+  before making any claim about `swallow` or the `doc*` cases.
 - **hits / other / bugs** are big-diff only. `other` counts finding blocks
   matching no known bug — a fabrication *candidate*, not a fabrication, because
   the fixture is real code and a sixth real bug is possible. Read the log in

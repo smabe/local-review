@@ -1,0 +1,20 @@
+--- a/scripts/review.sh
++++ b/scripts/review.sh
+@@ -33,7 +33,7 @@
+ MODEL_EXPLICIT=0
+ [ -n "${LOCAL_REVIEW_MODEL:-}" ] && MODEL_EXPLICIT=1
+ CONTEXT_LENGTH=49152
+-ROUNDS=3
++ROUNDS=6
+ INTENT=""
+ ANGLE=""
+ VERIFY=0
+@@ -380,7 +380,7 @@
+ else
+   OPENING="Review the uncommitted changes in this repository for correctness bugs."
+   METHOD="
+-Method: as you read each changed function, first determine that function's purpose — what it is supposed to do, judged from its name, docstring, comments, and callers — and only then judge its added or edited lines against that purpose. A line that contradicts its own function's purpose is a defect, even when the line looks correct on its own. Do this silently while reading; keep any deliberation brief, and spend your output on the verdict itself."
++Method: as you read each changed function, first determine that function's purpose — what it is supposed to do, judged from its name, docstring, comments, and callers — and only then judge its added or edited lines against that purpose. A line that contradicts its own function's purpose is a defect, even when the line looks correct on its own. Before giving your verdict, work through what each changed line leaves behind: which later calls use that state, and what they then do. Think for as long as you need; only the verdict goes in your final message."
+ fi
+ 
+ PROMPT="${OPENING}${METHOD}

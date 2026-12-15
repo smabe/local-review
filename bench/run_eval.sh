@@ -478,6 +478,9 @@ for run in $(seq 1 "$RUNS"); do
     done < "$EVAL_DIR/cases/$c/meta"
 
     git -C "$REPO" checkout -q -- .
+    # The reviewer has a shell, so a run can leave files here. `checkout` keeps
+    # untracked ones, and the next review would read them as part of its change.
+    git -C "$REPO" clean -qfdx
     git -C "$REPO" apply "$EVAL_DIR/cases/$c/case.patch"
     # Fail closed on a drifted marker, same reasoning as the case-name check:
     # a marker no longer present in the patched repo (e.g. the base file's

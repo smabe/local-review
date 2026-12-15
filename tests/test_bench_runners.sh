@@ -816,6 +816,24 @@ for _runner in run_eval.sh run_bigdiff.sh; do
         bad "$_runner removed a model lock it did not create"; fi
 done
 
+# --- one run's leftovers never reach the next run ----------------------------
+
+# A reviewer has a shell and can leave files behind. Untracked files show up in
+# `git status`, which is the first thing a review reads, so a survivor becomes
+# part of the next case's change set.
+for _runner in run_eval.sh run_bigdiff.sh; do
+    WS="$TMP/leftovers-$_runner"; relocate "$_runner" "$WS"
+    cat > "$WS/scripts/review.sh" <<'LSTUB'
+#!/usr/bin/env bash
+if [ -e stray.json ] || [ -e __pycache__ ]; then echo dirty >> "$STUB_MARKER"; else echo clean >> "$STUB_MARKER"; fi
+mkdir -p __pycache__; : > __pycache__/x.pyc; : > stray.json
+LSTUB
+    ( export STUB_MARKER="$WS/marker.txt" LOCAL_REVIEW_EVAL_CASES="offbyone"
+      bash "$WS/bench/$_runner" stub-provider stub-model 2 left-label ) > "$WS/driver.log" 2>&1
+    if [ "$(tr '\n' '|' < "$WS/marker.txt")" = "clean|clean|" ]; then ok; else
+        bad "$_runner let run 1's files into run 2: $(tr '\n' '|' < "$WS/marker.txt")"; fi
+done
+
 # --- mixed width survives every reader ---------------------------------------
 
 # The file is legitimately mixed-width from the migration commit forward: the

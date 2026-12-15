@@ -1,0 +1,15 @@
+diff --git a/store.py b/store.py
+--- a/store.py
++++ b/store.py
+@@ -34,6 +34,10 @@
+                 json.dump(self._data, fh)
+             os.replace(tmp, self.path)
+         except BaseException:
+-            if os.path.exists(tmp):
++            # Best-effort cleanup: the original error matters more than a stray
++            # temp file, so a failed unlink must not replace it.
++            try:
+                 os.unlink(tmp)
++            except OSError:
++                pass
+             raise

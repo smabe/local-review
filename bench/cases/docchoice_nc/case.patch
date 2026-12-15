@@ -1,0 +1,12 @@
+diff --git a/store.py b/store.py
+--- a/store.py
++++ b/store.py
+@@ -25,6 +25,8 @@
+             self._flush()
+ 
+     def keys_with_prefix(self, prefix):
++        if not prefix:
++            return []
+         return [k for k in self._data if k.startswith(prefix)]
+ 
+     def _flush(self):

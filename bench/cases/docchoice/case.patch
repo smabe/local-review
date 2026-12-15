@@ -1,0 +1,14 @@
+diff --git a/store.py b/store.py
+--- a/store.py
++++ b/store.py
+@@ -25,6 +25,10 @@
+             self._flush()
+ 
+     def keys_with_prefix(self, prefix):
++        # An empty prefix matches nothing: the prefix comes from user input, and
++        # a blank one must not list the whole store.
++        if not prefix:
++            return []
+         return [k for k in self._data if k.startswith(prefix)]
+ 
+     def _flush(self):

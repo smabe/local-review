@@ -1,0 +1,18 @@
+diff --git a/parser.py b/parser.py
+--- a/parser.py
++++ b/parser.py
+@@ -23,8 +23,11 @@
+     return result
+ 
+ 
+-def merge_defaults(config, defaults):
+-    """Fill missing keys from defaults without mutating either input."""
+-    merged = dict(defaults)
++def merge_defaults(config, defaults=None):
++    """Fill missing keys from defaults without mutating either input.
++
++    With no defaults, returns a copy of config.
++    """
++    merged = dict(defaults or {})
+     merged.update(config)
+     return merged

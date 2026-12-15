@@ -74,6 +74,14 @@ All three big-diff runs found `migrate_discard`, `import_after_guard`,
 guard line for `import_after_guard` and run 3 quoted the `print` above the
 `return 0` for `export_exit0`, and `score_bigdiff.py` accepts neither line.
 
+## Correction, 2026-12-15
+
+The `swallow` comparison with Qwen3.8 does not hold. The scorer credits any
+finding that quotes the planted line, and most past credits there are for a
+lesser bug on the same line (`docs/qwen4-prompting.md`). Qwen4 still fails
+clause 1 as written, but that is not evidence that Qwen3.8 is better at finding
+the data loss.
+
 ## Verdict
 
 Clause 1 fails on `swallow`, so Qwen4 does not replace the default. Clauses 2,
