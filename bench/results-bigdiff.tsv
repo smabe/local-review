@@ -68,3 +68,13 @@ qwen4-p-free	2	4	40	4	4	0	migrate_discard,import_after_guard,cache_evict,export_
 qwen4-p-free	3	4	43	4	4	0	migrate_discard,import_after_guard,cache_evict,export_exit0		2026-12-15	22fb42088409		
 qwen4-p-free	4	4	44	4	4	0	import_after_guard,migrate_discard,cache_evict,export_exit0		2026-12-15	22fb42088409		
 qwen4-p-free	5	4	39	4	4	0	migrate_discard,import_after_guard,cache_evict,export_exit0		2026-12-15	22fb42088409		
+qwen4-l-base	1	4	41	3	3	0	migrate_discard,cache_evict,export_exit0		2026-12-15	226d635f09a7		
+qwen4-l-base	2	4	21	3	3	0	migrate_discard,cache_evict,export_exit0		2026-12-15	226d635f09a7		
+qwen4-l-base	3	4	25	3	3	0	migrate_discard,import_after_guard,export_exit0		2026-12-15	226d635f09a7		
+qwen4-l-base	4	4	27	4	4	0	migrate_discard,cache_evict,import_after_guard,export_exit0		2026-12-15	226d635f09a7		
+qwen4-l-base	5	4	26	3	3	0	migrate_discard,cache_evict,export_exit0		2026-12-15	226d635f09a7		
+qwen4-l-free	1	4	43	4	4	0	migrate_discard,import_after_guard,cache_evict,export_exit0		2026-12-15	62cf332f773c		
+qwen4-l-free	2	4	69	4	4	0	migrate_discard,import_after_guard,cache_evict,export_exit0		2026-12-15	62cf332f773c		
+qwen4-l-free	3	4	56	5	4	1	migrate_discard,import_after_guard,cache_evict,export_exit0		2026-12-15	62cf332f773c		
+qwen4-l-free	4	4	56	4	4	0	import_after_guard,migrate_discard,cache_evict,export_exit0		2026-12-15	62cf332f773c		
+qwen4-l-free	5	4	41	4	4	0	import_after_guard,migrate_discard,cache_evict,export_exit0		2026-12-15	62cf332f773c		
