@@ -761,7 +761,8 @@ sent "$ldir" && ok || bad "the loose prompt does not name the scratch directory"
 [ -z "$(ls -A "$TMP/usertmp")" ] && ok || bad "a loose review left files in TMPDIR: $(ls -A "$TMP/usertmp")"
 grep -q 'working tree changed' "$TMP/loose.err" && bad "an untouched tree was reported as changed" || ok
 
-# The model has a shell, so nothing stops it editing the repo. Say so if it did.
+# The sandbox should make this impossible, so the stub edits the repo from outside it:
+# this checks only that a change is reported if one ever gets through.
 printf 'z = 1\n' > "$REPO/tracked.py"
 git -C "$REPO" add tracked.py
 STUB_TOUCH=tracked.py loose_run "$Q4"
