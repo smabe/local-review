@@ -22,9 +22,9 @@ llama-server. Three models are measured well enough to recommend for something:
 
 | model | how to select it | time per review | use it for |
 |---|---|---|---|
-| **Qwen3.8-27B** on llama-server, thinking on (the `nothink` in its id is historical — docs/thinking-off.md) | the built-in default | median about 1.5 to 2.5 min on a small diff, 9 to 15 min on an 18KB one | everything, if you can wait |
-| **Qwen4-35B-A3B** on LM Studio, MLX build, Apple Silicon only | `--provider lmstudio --model qwen4-35b-a3b-oq4e-mtp` | about 33 s on a small diff, about 90 s on the 18KB one | a quick review of code you trust, small or large |
-| **Qwen3-Coder-30B** on LM Studio | `--provider lmstudio --model qwen/qwen3-coder-30b` | about 5 s on a small diff | small diffs only — it false-cleans large ones |
+| **Qwen3.8-27B** thinking on (the `nothink` in its id is historical — docs/thinking-off.md) | the built-in default | median about 1.5 to 2.5 min on a small diff, 9 to 15 min on an 18KB one | everything, if you can wait |
+| **Qwen4-35B-A3B** | `--provider lmstudio --model qwen4-35b-a3b-oq4e-mtp` | about 33 s on a small diff, about 90 s on the 18KB one | a quick review of code you trust, small or large |
+| **Qwen3-Coder-30B** | `--provider lmstudio --model qwen/qwen3-coder-30b` | about 5 s on a small diff | small diffs only — it false-cleans large ones |
 
 The times exclude loading the model, which took 8 to 12 s for Qwen4.
 
