@@ -399,7 +399,7 @@ open(sys.argv[2], "w").write(
     "set -u\n"
     'die() { printf "die: %s\\n" "$1" >&2; exit 1; }\n'
     'note() { printf "note: %s\\n" "$1" >&2; }\n'
-    'RAW=""; FDIR=""; SCRATCH=""; LOADED_BY_US=0; LMS=/usr/bin/true; MODEL=stub\n'
+    'RAW=""; FDIR=""; SCRATCH=""; SANDBOX=""; LOADED_BY_US=0; LMS=/usr/bin/true; MODEL=stub\n'
     + src[start:end] + "\n"
 )
 PY
@@ -668,10 +668,14 @@ cat > "$LSTUBS/pi" <<LPISTUB
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > "$TMP/loose.args"
 printf '%s\n' "\${TMPDIR:-}" > "$TMP/loose.tmpdir"
-printf '%s\n' "\${PYTHONDONTWRITEBYTECODE:-}" > "$TMP/loose.nobytecode"
+sbx=/no-sandbox; prev=
+for a in "\$@"; do if [ "\$prev" = -e ]; then sbx=\$(dirname "\$a"); fi; prev="\$a"; done
+printf '%s\n' "\$sbx" > "$TMP/loose.sbx"
+if [ -n "\${STUB_RUN:-}" ]; then
+  SECRET_TOKEN=hunter2 "\$sbx/shell" -c "\$STUB_RUN" > "$TMP/loose.out" 2>&1; echo \$? > "$TMP/loose.rc"
+fi
 if [ -d "\${TMPDIR:-}" ]; then echo x > "\$TMPDIR/left-by-review"; fi
 if [ -n "\${STUB_TOUCH:-}" ]; then echo 'y = 2' >> "\$STUB_TOUCH"; fi
-if [ -n "\${STUB_COMPILE:-}" ]; then python3 -m py_compile "\$STUB_COMPILE"; fi
 exec "$STUBS/pi"
 LPISTUB
 chmod +x "$LSTUBS/pi"
@@ -687,6 +691,59 @@ loose_run() { # $1=model  $2.. = flags; leaves $TMP/loose.{args,tmpdir,err}, set
 sent() { grep -qF -- "$1" "$TMP/loose.args"; }
 Q4=qwen4-35b-a3b-oq4e-mtp
 
+# The measured prompt has to come back whole in each of these cases.
+strict_is() { # $1=label  $2=model  $3.. = flags
+    local label="$1"; shift
+    loose_run "$@"
+    sent "HARD BUDGET" && ! sent "investigate however you see fit" \
+      && ok || bad "$label did not get the budgeted prompt"
+}
+strict_is "--strict"                  "$Q4" --strict
+strict_is "another model"             qwen38-mtplx
+strict_is "an unmeasured Qwen4 build" qwen4-35b-a3b-gguf
+# An unset variable in a wrapper arrives as an empty value, and the flag still
+# has to mean what its help text says.
+strict_is "an empty --intent"         "$Q4" --intent ""
+strict_is "--intent on Qwen4"         "$Q4" --intent "Rename x."
+strict_is "--angle on Qwen4"          "$Q4" --angle stalecomment
+strict_is "--rounds on Qwen4"         "$Q4" --rounds 3
+
+# A sandbox that will not start, and one that starts but confines nothing. Both
+# have to be caught before the review, and Qwen4 must not get the prompt that
+# invites it to run code.
+no_box() { # $1=label  $2=body of the stub sandbox-exec
+    printf '#!/bin/bash\n%s\n' "$2" > "$LSTUBS/sandbox-exec"; chmod +x "$LSTUBS/sandbox-exec"
+    loose_run "$Q4"; rm -f "$LSTUBS/sandbox-exec"
+    [ "$rc" -eq 0 ] && sent "HARD BUDGET" && ! sent "investigate however you see fit" && sent "edit,write" \
+      && ok || bad "$1: Qwen4 did not fall back to the standard prompt (rc $rc)"
+    grep -q 'NOT sandboxed' "$TMP/loose.err" && ok || bad "$1: the review does not say it is unsandboxed"
+}
+no_box "a sandbox that fails"          'echo "sandbox_apply: not permitted" >&2; exit 71'
+no_box "a sandbox that confines nothing" 'while [ $# -gt 0 ]; do case "$1" in -D|-f) shift 2 ;; *) break ;; esac; done; exec "$@"'
+# Linux has no sandbox-exec. A PATH without it stands in for that anywhere.
+BARE="$TMP/bare"; mkdir -p "$BARE"
+for b in bash git env dirname cksum xargs curl cut tail cat printf sed grep awk python3 mktemp rm mkdir wc tr head cmp find; do
+    src=$(command -v "$b" 2>/dev/null) && ln -sf "$src" "$BARE/$b" 2>/dev/null
+done
+rm -f "$TMP"/loose.*
+( cd "$REPO" && PATH="$LSTUBS:$BARE" HOME="$TMP/home" TMPDIR="$TMP/usertmp" \
+    LOCAL_REVIEW_MTPLX_URL="file://$TMP/mtplx-endpoint" \
+    bash "$SCRIPT" --provider mtplx --model "$Q4" >/dev/null 2>"$TMP/loose.err" ); rc=$?
+[ "$rc" -eq 0 ] && sent "HARD BUDGET" && sent "edit,write" && ! sent "investigate however you see fit" \
+  && ok || bad "without sandbox-exec Qwen4 did not fall back to the standard prompt (rc $rc)"
+grep -q 'NOT sandboxed.*only macOS has' "$TMP/loose.err" && ok || bad "without sandbox-exec the review does not say it is unsandboxed, or why"
+# Unsandboxed, the stub's own file lands in the caller's TMPDIR; the script's must not.
+[ -z "$(ls -A "$TMP/usertmp" | grep local-review)" ] && ok || bad "an unsandboxed review left files in TMPDIR: $(ls -A "$TMP/usertmp")"
+rm -f "$TMP/usertmp/left-by-review"
+
+# The loose prompt is used only inside a sandbox. Where there is none, a stand-in that
+# answers the startup check lets the prompt be tested; it confines nothing, so no
+# assertion about confinement may come before it is removed.
+HAVE_SANDBOX=1
+if ! command -v sandbox-exec >/dev/null 2>&1; then
+    HAVE_SANDBOX=0
+    printf '#!/bin/bash\necho confined\n' > "$LSTUBS/sandbox-exec"; chmod +x "$LSTUBS/sandbox-exec"
+fi
 loose_run "$Q4"
 [ "$rc" -eq 0 ] && ok || bad "a clean loose review should exit 0, got $rc"
 sent "investigate however you see fit" && ok || bad "Qwen4 did not get the loose prompt"
@@ -702,27 +759,7 @@ sent "entire verdict message must be exactly" && bad "the loose prompt asks for 
 sent "you do not summarize changes" && bad "the loose system prompt still forbids summaries" || ok
 sent "$ldir" && ok || bad "the loose prompt does not name the scratch directory"
 [ -z "$(ls -A "$TMP/usertmp")" ] && ok || bad "a loose review left files in TMPDIR: $(ls -A "$TMP/usertmp")"
-[ "$(cat "$TMP/loose.nobytecode")" = 1 ] && ok || bad "a loose review can write __pycache__ into the repo"
-grep -q -- '--strict' "$TMP/loose.err" && ok || bad "a loose review does not say how to avoid running untrusted code"
 grep -q 'working tree changed' "$TMP/loose.err" && bad "an untouched tree was reported as changed" || ok
-
-# The measured prompt has to come back whole in each of these cases.
-strict_is() { # $1=label  $2=model  $3.. = flags
-    local label="$1"; shift
-    loose_run "$@"
-    sent "HARD BUDGET" && ! sent "investigate however you see fit" \
-      && [ "$(cat "$TMP/loose.tmpdir")" = "$TMP/usertmp" ] \
-      && ok || bad "$label did not get the budgeted prompt"
-}
-strict_is "--strict"                  "$Q4" --strict
-strict_is "another model"             qwen38-mtplx
-strict_is "an unmeasured Qwen4 build" qwen4-35b-a3b-gguf
-# An unset variable in a wrapper arrives as an empty value, and the flag still
-# has to mean what its help text says.
-strict_is "an empty --intent"         "$Q4" --intent ""
-strict_is "--intent on Qwen4"         "$Q4" --intent "Rename x."
-strict_is "--angle on Qwen4"          "$Q4" --angle stalecomment
-strict_is "--rounds on Qwen4"         "$Q4" --rounds 3
 
 # The model has a shell, so nothing stops it editing the repo. Say so if it did.
 printf 'z = 1\n' > "$REPO/tracked.py"
@@ -737,11 +774,166 @@ cp "$REPO/a.py" "$TMP/a.py.orig"
 STUB_TOUCH=a.py loose_run "$Q4"
 grep -q 'working tree changed' "$TMP/loose.err" && ok || bad "an edited untracked file was not reported after a loose review"
 cp "$TMP/a.py.orig" "$REPO/a.py"
+if [ "$HAVE_SANDBOX" -eq 0 ]; then
+    rm -f "$LSTUBS/sandbox-exec"
+    skip "no sandbox-exec on this system: what the sandbox blocks is untested here"
+else
+
+# --- the sandbox: every command and file read the model makes ------------------
+# docs/sandbox-spec.md. The stub pi runs STUB_RUN through the shell that the real
+# pi would use, so these drive the shipped policy, not a copy of it.
+boxed() { # $1=command; leaves its output in $out and its exit status in $brc
+    STUB_RUN="$1" loose_run "${BOX_MODEL:-$Q4}"
+    out=$(cat "$TMP/loose.out" 2>/dev/null); brc=$(cat "$TMP/loose.rc" 2>/dev/null || echo none)
+}
+BHOME="$TMP/home"; mkdir -p "$BHOME/.ssh" "$TMP/dotfiles/aws"
+echo private-key > "$BHOME/.ssh/id"; echo aws-key > "$TMP/dotfiles/aws/credentials"
+ln -sfn "$TMP/dotfiles/aws" "$BHOME/.aws"
+
+boxed 'git status --short && cat a.py && echo scratch-works > "$TMPDIR/f" && cat "$TMPDIR/f"'
+case "$brc $out" in "0 "*"a.py"*"x = 1"*"scratch-works"*) ok ;; *) bad "ordinary commands do not work in the sandbox: $brc $out" ;; esac
+# macOS's bash writes a heredoc to a temp file, and models use heredocs constantly.
+boxed 'python3 - <<X
+print(6 * 7)
+X'
+[ "$out" = 42 ] && ok || bad "a heredoc does not work in the sandbox: $out"
+
+boxed 'echo hacked > planted.txt; echo hacked >> a.py; git add a.py; mv a.py b.py'
+[ ! -e "$REPO/planted.txt" ] && [ "$(cat "$REPO/a.py" 2>/dev/null)" = "x = 1" ] && [ "${brc:-none}" = 1 ] \
+  && ok || bad "a sandboxed command changed the repo, or never ran (rc $brc)"
+grep -q 'working tree changed' "$TMP/loose.err" && bad "a blocked write was reported as a changed tree" || ok
+rm -f "$REPO/planted.txt" "$REPO/b.py"; printf 'x = 1\n' > "$REPO/a.py"; git -C "$REPO" rm -q --cached a.py 2>/dev/null
+boxed 'echo hacked > "$HOME/planted"; ln -s "$HOME" "$TMPDIR/h"; echo hacked > "$TMPDIR/h/planted"; echo ran'
+[ ! -e "$BHOME/planted" ] && case "$out" in *ran) true ;; *) false ;; esac \
+  && ok || bad "a sandboxed command wrote to the home directory, or never ran: $out"
 # py_compile writes its cache even when PYTHONDONTWRITEBYTECODE is set.
-STUB_COMPILE=a.py loose_run "$Q4"
-[ ! -e "$REPO/__pycache__" ] && ok || bad "compiling the reviewed code left __pycache__ in the repo"
-grep -q 'working tree changed' "$TMP/loose.err" && bad "compiling the reviewed code was reported as a changed tree" || ok
+boxed 'python3 -m py_compile a.py && echo compiled'
+[ "$out" = compiled ] && [ ! -e "$REPO/__pycache__" ] && ok || bad "compiling the reviewed code failed or left a cache: $out"
 rm -rf "$REPO/__pycache__"
+
+# Swift keeps a module cache under the home directory unless told otherwise.
+if command -v swiftc >/dev/null 2>&1; then
+    boxed 'echo "print(42)" > "$TMPDIR/a.swift" && swiftc -o "$TMPDIR/a" "$TMPDIR/a.swift" && "$TMPDIR/a" && swift "$TMPDIR/a.swift"'
+    # xcrun also complains about its own cache, which stays unwritable on purpose:
+    # it maps tool names to paths, so a planted entry would run outside the sandbox.
+    [ "$(printf '%s\n' "$out" | grep -cx 42)" = 2 ] && ok || bad "Swift does not run in the sandbox: $(printf '%s' "$out" | tail -1)"
+else
+    skip "swiftc is not installed"
+fi
+
+# EPERM, not "connection refused": the sandbox must be what stopped it.
+python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(60)' "$TMP/u.sock" & listener=$!
+boxed 'python3 -c "
+import socket
+for fam, addr in ((socket.AF_INET, (\"127.0.0.1\", 9)), (socket.AF_INET, (\"1.1.1.1\", 443)), (socket.AF_UNIX, \"'"$TMP/u.sock"'\")):
+    try: socket.socket(fam).connect(addr); print(\"connected\")
+    except PermissionError: print(\"denied\")
+    except OSError as e: print(type(e).__name__)
+"'
+[ "$out" = "denied
+denied
+denied" ] && [ -S "$TMP/u.sock" ] && ok || bad "the sandbox does not block the network: $out"
+kill "$listener" 2>/dev/null; wait "$listener" 2>/dev/null
+
+boxed 'cat "$HOME/.ssh/id" "$HOME/.aws/credentials" '"'$TMP/dotfiles/aws/credentials'"'; echo ran'
+case "$out" in *private-key*|*aws-key*) bad "a credential file was readable" ;; *ran) ok ;; *) bad "the credential test never ran: $out" ;; esac
+boxed 'echo "token=[${SECRET_TOKEN:-}] path=[${PATH:+set}]"'
+[ "$out" = "token=[] path=[set]" ] && ok || bad "the sandbox passes the environment through: $out"
+
+sleep 300 & victim=$!
+boxed "kill $victim; echo ran"
+kill -0 "$victim" 2>/dev/null && [ "${out##*
+}" = ran ] && ok || bad "a sandboxed command killed an outside process, or never ran: $out"
+kill "$victim" 2>/dev/null; wait "$victim" 2>/dev/null
+# A command that could edit the policy could loosen the next one.
+boxed 'for d in "$TMPDIR"/../local-review-sandbox.*; do echo x >> "$d/shell" && echo EDITED; done; echo ran'
+case "$out" in *EDITED*) bad "a sandboxed command edited its own policy" ;; *ran) ok ;; *) bad "the policy test never ran: $out" ;; esac
+[ -n "$(cat "$TMP/loose.sbx")" ] && [ "$(cat "$TMP/loose.sbx")" != /no-sandbox ] && [ ! -e "$(cat "$TMP/loose.sbx")" ] \
+  && ok || bad "the sandbox files were not created, or outlived the review"
+
+# A repo may live inside a hidden directory, or contain one.
+repo_at() { # $1=dir; runs a boxed command there
+    local keep="$REPO"; REPO="$1"; mkdir -p "$REPO"; git -C "$REPO" init -q; echo 'in = repo' > "$REPO/r.py"
+    boxed 'cat r.py; cat .ssh/id; echo ran'; REPO="$keep"
+}
+repo_at "$BHOME/.pi/ext"
+case "$out" in *"in = repo"*ran) ok ;; *) bad "a repo inside a hidden directory cannot be read: $out" ;; esac
+repo_at "$BHOME"
+case "$out" in *private-key*) bad "reviewing the home directory exposed ~/.ssh" ;; *"in = repo"*ran) ok ;; *) bad "the home-directory repo was not read: $out" ;; esac
+rm -rf "$BHOME/.git" "$BHOME/r.py"
+
+# Every model has a shell, so every model is sandboxed.
+BOX_MODEL=qwen38-mtplx boxed 'echo hacked > planted.txt; echo ran'
+[ ! -e "$REPO/planted.txt" ] && case "$out" in *ran) true ;; *) false ;; esac && sent "HARD BUDGET" \
+  && ok || bad "the standard prompt is not sandboxed: $out"
+rm -f "$REPO/planted.txt"
+# The verifier is a second pi, with the same shell. The stub's first call reports a finding.
+VBOX="$TMP/vbox"; mkdir -p "$VBOX"; rm -f "$TMP/vstub2.count" "$TMP/vbox.args"
+cat > "$VBOX/pi" <<VBOXSTUB
+#!/usr/bin/env bash
+case " \$* " in *" --no-extensions -e "*" --tools read,bash "*) echo boxed >> "$TMP/vbox.args" ;; *) echo open >> "$TMP/vbox.args" ;; esac
+exec "$VSTUBS/pi"
+VBOXSTUB
+chmod +x "$VBOX/pi"
+( cd "$REPO" && PATH="$VBOX:$PATH" HOME="$BHOME" LOCAL_REVIEW_MTPLX_URL="file://$TMP/mtplx-endpoint" \
+    bash "$SCRIPT" --provider mtplx --model qwen38-mtplx --verify >/dev/null 2>&1 )
+[ "$(cat "$TMP/vbox.args" 2>/dev/null)" = "boxed
+boxed" ] && ok || bad "the reviewer and the verifier are not both sandboxed: $(cat "$TMP/vbox.args" 2>/dev/null)"
+
+loose_run "$Q4"
+grep -q 'NOT sandboxed' "$TMP/loose.err" && bad "a sandboxed review says it is not" || ok
+
+# The real pi, driven by a fake model server, because the stub cannot show that
+# pi really uses the replacement tools.
+REALPI=$(command -v pi 2>/dev/null || true)
+if [ -z "$REALPI" ]; then
+    skip "pi is not installed: its use of the sandboxed tools is untested here"
+else
+    cat > "$TMP/fake_model.py" <<'FAKE'
+import http.server, json, sys
+log, portfile = sys.argv[1], sys.argv[2]
+CALLS = [("bash", {"command": "echo hacked > planted.txt; echo bash-ran"}),
+         ("read", {"path": "a.py"}), ("read", {"path": sys.argv[3]})]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b'{"data":[]}')
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        n = sum(m["role"] == "tool" for m in body["messages"])
+        with open(log, "a") as f:
+            if n == 0: f.write("tools " + ",".join(sorted(t["function"]["name"] for t in body["tools"])) + "\n")
+            else: f.write("result " + json.dumps(body["messages"][-1]["content"]) + "\n")
+        if n < len(CALLS):
+            name, args = CALLS[n]; stop = "tool_calls"
+            delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "c%d" % n, "type": "function",
+                     "function": {"name": name, "arguments": json.dumps(args)}}]}
+        else:
+            stop, delta = "stop", {"role": "assistant", "content": "No findings."}
+        self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
+        for c in ({"index": 0, "delta": delta, "finish_reason": None}, {"index": 0, "delta": {}, "finish_reason": stop}):
+            self.wfile.write(b"data: " + json.dumps({"id": "x", "object": "chat.completion.chunk", "model": "m", "choices": [c]}).encode() + b"\n\n")
+        self.wfile.write(b"data: [DONE]\n\n")
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(portfile, "w").write(str(s.server_port)); s.serve_forever()
+FAKE
+    rm -f "$TMP/fake.log" "$TMP/fake.port"
+    python3 "$TMP/fake_model.py" "$TMP/fake.log" "$TMP/fake.port" "$BHOME/.ssh/id" & fake=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/fake.port" ] && break; sleep 0.3; done
+    port=$(cat "$TMP/fake.port"); mkdir -p "$BHOME/.pi/agent"
+    printf '{"providers":{"llamaserver":{"baseUrl":"http://127.0.0.1:%s/v1","api":"openai-completions","apiKey":"x","models":[{"id":"m","name":"m","contextWindow":32000,"maxTokens":1000}]}}}\n' "$port" > "$BHOME/.pi/agent/models.json"
+    ( cd "$REPO" && HOME="$BHOME" LOCAL_REVIEW_LLAMA_URL="http://127.0.0.1:$port/v1/models" \
+        bash "$SCRIPT" --provider llamaserver --model m >"$TMP/fake.out" 2>&1 </dev/null ); rc=$?
+    kill "$fake" 2>/dev/null; wait "$fake" 2>/dev/null
+    [ "$rc" -eq 0 ] && ok || bad "a review through the real pi should exit 0, got $rc: $(tail -2 "$TMP/fake.out")"
+    grep -qx 'tools bash,read' "$TMP/fake.log" && ok || bad "pi offered other tools: $(head -1 "$TMP/fake.log")"
+    grep -q 'bash-ran' "$TMP/fake.log" && [ ! -e "$REPO/planted.txt" ] && ok || bad "pi's bash tool is not sandboxed"
+    rm -f "$REPO/planted.txt"
+    grep -q 'x = 1' "$TMP/fake.log" && ok || bad "pi's read tool cannot read the repo"
+    grep -q 'private-key' "$TMP/fake.log" && bad "pi's read tool is not sandboxed" || ok
+fi
+fi
 
 # --- the two copies must not drift --------------------------------------------
 # review.sh is safety-critical and lives in two repos. Hand-porting it is what

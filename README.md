@@ -42,9 +42,8 @@ The times exclude loading the model, which took 8 to 12 s for Qwen4.
 - It raised a false alarm in 6 of 50 runs on harmless changes, against 1 of 50
   with the standard prompt. It also takes about four times as long on a small
   diff as it does with the standard prompt.
-- It may run the code under review, and nothing stops it from changing files.
-  Read [the sandbox rule](#hard-rules-each-one-was-paid-for) before using it on
-  somebody else's code.
+- It may run the code under review. On macOS those commands run in
+  [a sandbox](#the-sandbox).
 
 Those figures do not rank Qwen4 against the other two. The harder cases and most
 of the harmless ones were run only on Qwen4. All three models did review the same
@@ -234,7 +233,7 @@ plan several reviews.
 | `--rounds N` | round budget, default 3 — a round is one turn, which may issue several tool calls (prompt v8); raise to 4–5 when the review needs a codebase search pass |
 | `--angle stalecomment` | opt-in single-class pass: reports ONLY comments and docstrings the changed code contradicts, quoting the comment line — the one class rule 2 bans from the default pass. It replaces the general review for that run, so run it in addition to the default pass, never instead; its exit 0 says nothing about correctness bugs. Measured fabrication-free (docs/angle-stale-comment.md); mutually exclusive with `--intent` |
 | `--verify` | opt-in second stage: each validated finding is adversarially re-checked by a verifier pass; refuted findings are dropped from the verdict but stay printed with the refutation reason. All findings refuted → exit 0 with a loud note. Measured on Qwen3.8 only: 14/14 true findings retained, 8/8 provably-false refuted (docs/verifier-pass.md, docs/verify-flag.md). Costs one generation per finding |
-| `--strict` | use the standard budgeted prompt on Qwen4 too. Pass it for code you do not trust: Qwen4's own prompt lets it run the code under review. `--intent`, `--angle` and `--rounds` imply it. No effect on other models |
+| `--strict` | use the standard budgeted prompt on Qwen4 too. It is faster and finds less, and it does not invite the model to run the code under review. `--intent`, `--angle` and `--rounds` imply it. No effect on other models |
 | `--json` | print pi's raw event stream instead of the review; every run is audited either way |
 | `--provider NAME` | `llamaserver` (default), `mtplx`, or `lmstudio`. `LOCAL_REVIEW_PROVIDER` in the environment changes the default |
 | `--model ID` | model id as declared in `~/.pi/agent/models.json`; required whenever the provider is not `llamaserver`. `LOCAL_REVIEW_MODEL` in the environment changes the default and counts as explicit |
@@ -372,12 +371,40 @@ was intended. `docs/qwen4-prompting.md` and
 `docs/qwen4-loose-harness.md` have the measurements. The looser prompt was
 measured only on this one build of Qwen4, so no other model gets it.
 
-The script gives each of these runs a scratch directory, tells the model to put
-its experiments there, and deletes the directory afterwards. It also warns you if
-the working tree changed during the review, though it cannot see changes to files
-git ignores, and it reverts nothing. `--strict`,
-`--intent`, `--angle` and `--rounds` each switch Qwen4 back to the standard
-prompt.
+The model is told to put its experiments in a scratch directory, which the script
+deletes afterwards. `--strict`, `--intent`, `--angle` and `--rounds` each switch
+Qwen4 back to the standard prompt, and so does a system where the sandbox below
+cannot start.
+
+### The sandbox
+
+Every model gets a shell, so on macOS the script runs each command and file read the
+model makes through `sandbox-exec`, which is built in. The model can:
+
+- write only to that review's scratch directory, with
+  [one small exception](#the-sandbox-exception);
+- reach no network, including other services on your machine;
+- not read common credential locations such as `~/.ssh`, `~/.aws` and the keychain;
+- not see your environment variables, apart from a few such as `PATH`.
+
+<a id="the-sandbox-exception"></a>The exception is files named `sh-thd*` in
+`/private/var/tmp`, where macOS's bash keeps the text of a heredoc while a command
+runs. Bash removes them itself. A command that creates one with that name on purpose
+can leave it behind, because the script does not clean that directory.
+
+`pi` stays outside so it can reach the model server, and it loads without your own
+`pi` extensions, because a tool from one of them would not be sandboxed.
+
+Before each review the script checks that the sandbox really blocks a write and a
+connection. If it does not, or on Linux, where this is not built yet, the review
+still runs, with a warning that it is **NOT sandboxed**.
+
+The limits matter. The sandbox contains accidents and casual malice, but it shares
+your system with the code, so use a container or virtual machine for code you believe
+is hostile. The credential list is fixed, so a secret stored anywhere else, including
+a `.env` in the repo, can be read and could appear in the review. Tests that write into
+the repo or open a local port fail inside it. `docs/sandbox-spec.md` has the design and
+the measurements.
 
 ### Every run is audited
 
@@ -455,6 +482,7 @@ someone else's stated intent.
 | `docs/qwen4-bakeoff.md` | Qwen4 with the standard prompt, tested as a replacement for the default: it did not qualify |
 | `docs/qwen4-prompting.md` | why Qwen4 missed documented bugs, the prompt variants tried, and the correction to how the `swallow` case was scored |
 | `docs/qwen4-loose-harness.md`, `docs/qwen4-prompt-shipped.md`, `docs/qwen4-summary-verdict.md`, `docs/qwen4-findings-first.md` | the looser prompt for Qwen4: the first measurement, two versions that were rejected, and the one that ships |
+| `docs/sandbox-spec.md` | the sandbox around the model's commands: design, limits, what was tested |
 | `docs/rounds-experiment.md` | `--rounds 6` on the big diff: no ship — the 3-round cap stands on merit |
 | `docs/bold-finder-experiment.md` | relaxing unsure-omit under `--verify`: no ship (a trade), and the discovered `rename_prefix` bug |
 | `docs/mtplx.md` | MTPLX as a served engine: every probe, the thinking-off runaway that forced a thinking-on entry, the bench arms and decision rule |
@@ -502,19 +530,13 @@ someone else's stated intent.
   diff anchor, the reviewer fabricated 7/7 findings. If you must audit
   whole files, supply a component map + behavioral contract in the prompt
   and ask it to judge against that contract.
-- **No OS sandbox in pi.** `--exclude-tools edit,write` removes the
-  mutation tools, but bash can still write. Review diffs you wrote, not
-  diffs you downloaded — or use `codex exec --sandbox read-only` as the
-  enforced-read-only alternative harness.
-- **Qwen4 may run the code under review, with your permissions.** Its prompt
-  invites experiments, and the scratch directory is an instruction, not a
-  barrier. `--strict` makes this less likely by using the standard prompt, but it
-  blocks nothing. In the 160-run test of this prompt, 3 runs changed the
-  repository being reviewed. Two were probably Python cache files, which the
-  script now sends to the scratch directory; the third is unexplained. A further
-  20 runs with that fix changed nothing, which is too few to rule out a repeat
-  (`docs/qwen4-findings-first.md`). If the script warns that the working tree
-  changed, check `git status` and `git diff`.
+- **pi has no sandbox of its own.** The script adds [one](#the-sandbox) on macOS. If
+  a review says it is NOT sandboxed, its bash tool can write anywhere you can, and
+  `--exclude-tools edit,write` does not change that. Review only diffs you wrote that
+  way, or use `codex exec --sandbox read-only`.
+- **A prompt is not a barrier.** Before the sandbox, Qwen4 was told to keep its
+  experiments in a scratch directory, and 3 of 160 runs still changed the repository
+  being reviewed (`docs/qwen4-findings-first.md`).
 - **Never download large models while a server holds weights** —
   page-cache eviction cut prompt ingestion from 380 to 8 tok/s.
 - **After a reboot**, the model may load while the API server stays down:

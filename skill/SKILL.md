@@ -29,7 +29,7 @@ to get subtly wrong.
 | `--rounds N` | default 3; raise to 4–5 when the review needs a codebase search pass |
 | `--angle stalecomment` | opt-in single-class pass for stale comments/docstrings the changed code contradicts — the class the default pass is banned from reporting. Replaces the general review for that run: run it in addition to the default pass, never instead (its exit 0 says nothing about correctness bugs). Anchors findings on the comment line; mutually exclusive with `--intent` |
 | `--verify` | adversarially re-check each finding with a second model pass; refuted findings drop from the verdict (all-refuted → exit 0) but stay printed as evidence. Measured 14/14 retention / 8/8 refutation. One extra generation per finding |
-| `--strict` | use the standard budgeted prompt on Qwen4 too. Pass it for code you do not trust: Qwen4's own prompt lets it run the code under review. `--intent`, `--angle` and `--rounds` imply it. No effect on other models |
+| `--strict` | use the standard budgeted prompt on Qwen4 too. It is faster and finds less, and it does not invite the model to run the code under review. `--intent`, `--angle` and `--rounds` imply it. No effect on other models |
 | `--json` | print pi's raw event stream instead of the review |
 | `--provider` / `--model` | switch engine/model — any id declared in `~/.pi/agent/models.json`, under `llamaserver`, `mtplx`, or `lmstudio`. E.g. `--provider lmstudio --model qwen/qwen3-coder-30b` for the ~5s fast tier on SMALL diffs (it false-cleans large ones), or `--provider mtplx --model qwen38-mtplx` for Qwen3.8 on the MTPLX daemon (:8000; ~2x llama-server's decode speed — docs/mtplx.md in the public repo has the rows). `LOCAL_REVIEW_PROVIDER` / `LOCAL_REVIEW_MODEL` in the environment change this machine's default |
 
@@ -76,10 +76,7 @@ pi's bare "Connection error"), a tree with nothing to review, untracked files
 being invisible to `git diff HEAD`, and diffs over 50KB, where the reviewer is
 told its own `git diff` output truncates and to read the changed files.
 
-Two things it does not do. It never runs `git add` — an advisory review must
-not mutate the index. And `--exclude-tools edit,write` is advisory: pi has no
-OS-enforced sandbox and its bash tool can still write, so for an untrusted diff
-use a harness with an enforced read-only sandbox instead.
+It never runs `git add`: an advisory review must not mutate the index.
 
 ## The reviewer system prompt is the quality lever
 
@@ -122,11 +119,21 @@ repo). Other models and builds were not measured with it and do not get it.
 Read the summary as well as the findings. It sometimes names a real defect that
 the model decided not to report.
 
-It may run the code under review, and pi has no sandbox. Use `--strict` for code
-from an author you do not trust, which lowers that risk but does not enforce
-anything. The script gives each run a scratch directory and deletes it, and warns
-if the working tree changed during the review. The model can still write
-elsewhere.
+It may run the code under review. If the sandbox cannot start, Qwen4 gets the
+standard prompt instead.
+
+### The sandbox
+
+On macOS every command and file read the model makes goes through `sandbox-exec`,
+for every model. It can write only to the review's scratch directory (and to bash's own
+`/private/var/tmp/sh-thd*` heredoc files, which are not cleaned up), has no network,
+and cannot read common credential locations. Tests that write into the repo or open a
+local port fail inside it, so do not take such a failure as a defect.
+
+If stderr says the review is **NOT sandboxed**, the model's commands ran with the
+user's permissions: say so when you report the result. That is always the case on
+Linux for now. The sandbox is for accidents and casual malice; review code believed to
+be hostile in a container or VM.
 
 ## The intent frame, and what it costs
 

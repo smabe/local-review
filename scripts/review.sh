@@ -37,6 +37,7 @@ ROUNDS=3
 STRICT=0
 LOOSE=0
 SCRATCH=""
+SANDBOX=""
 INTENT=""
 ANGLE=""
 VERIFY=0
@@ -72,10 +73,9 @@ usage: review.sh [--intent SENTENCE] [--angle NAME] [--rounds N] [--json]
                      review needs a codebase search pass. The cap is a
                      stability guard, not a speed knob.
   --strict           Use the standard budgeted prompt on Qwen4 too. By default
-                     Qwen4 gets a looser prompt that finds more but may run
-                     the code under review, so pass this for code you do not
-                     trust. It lowers that risk; it is not a sandbox. --intent,
-                     --angle and --rounds imply it.
+                     Qwen4 gets a looser prompt that finds more, takes longer
+                     and may run the code under review. --intent, --angle and
+                     --rounds imply it.
   --angle NAME       Run a single-class angle pass instead of the general
                      review. The only angle is 'stalecomment' (comments and
                      docstrings the changed code contradicts) -- an opt-in
@@ -278,6 +278,7 @@ cleanup() {
   fi
   if [ -n "$FDIR" ]; then rm -rf "$FDIR"; fi
   if [ -n "$SCRATCH" ]; then rm -rf "$SCRATCH"; fi
+  if [ -n "$SANDBOX" ]; then rm -rf "$SANDBOX"; fi
   if [ -n "$LOCK" ]; then rm -rf "$LOCK"; fi  # last: the unload is what it guards
 }
 trap cleanup EXIT
@@ -291,6 +292,133 @@ trap 'exit 143' TERM
 # load/unload. Keeping it out of the branch also keeps LOCK non-empty, which is
 # what stops the EXIT trap rewriting the exit status on the llamaserver path.
 acquire_lock
+
+# --- sandbox -----------------------------------------------------------------
+# The model has a shell. These files make pi run every command, and every file
+# read, through sandbox-exec: it can write only to SCRATCH and to bash's heredoc
+# files, has no network, and cannot read the credential paths listed below (docs/sandbox-spec.md). pi itself
+# stays outside, because it has to reach the model server.
+#
+# Contains accidents and casual malice, not a determined attacker: the profile
+# allows by default, and other macOS services stay reachable.
+#
+# SANDBOX is separate from SCRATCH because the model can write to SCRATCH, and a
+# model that could edit the policy could loosen its next command.
+
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/local-review-scratch.XXXXXX") || die "could not create a scratch dir"
+SANDBOX=$(mktemp -d "${TMPDIR:-/tmp}/local-review-sandbox.XXXXXX") || die "could not create a sandbox dir"
+
+write_sandbox() { # $1 = absolute path of sandbox-exec
+  python3 - "$1" "$SANDBOX" "$SCRATCH" "$PWD" "$(git rev-parse --git-common-dir)" <<'SANDBOX_PY'
+import json, os, shlex, sys
+
+tool, box, scratch, repo, gitdir = [sys.argv[1]] + [os.path.realpath(a) for a in sys.argv[2:]]
+home = os.path.realpath(os.path.expanduser("~"))
+q = lambda text: json.dumps(text, ensure_ascii=False)
+tree = lambda path: "(subpath %s)" % q(path)
+
+# A blocklist, so a credential stored anywhere else stays readable.
+hidden = """.ssh .aws .gnupg .azure .kube .docker .netrc .npmrc .pypirc .git-credentials
+.pi .codex .claude.json .claude/.credentials.json .config/gh .config/gcloud .config/op
+.config/git/credentials .cargo/credentials .cargo/credentials.toml .gem/credentials
+.terraform.d .password-store .bash_history .zsh_history Library/Keychains
+Library/Cookies Library/Safari""".split()
+hidden += ["Library/Application Support/" + d for d in ("Google/Chrome", "Firefox", "BraveSoftware", "Arc", "Microsoft Edge")]
+# Seatbelt matches resolved paths, so a ~/.ssh that is a symlink needs its target.
+hidden = sorted({os.path.realpath(os.path.join(home, h)) for h in hidden})
+
+rules = ["(version 1)", "(allow default)",
+    "(deny network*)", "(deny file-write*)",
+    "(allow file-write* %s)" % tree(scratch),
+    '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (subpath "/dev/fd"))',
+    # macOS's bash writes heredocs here whatever TMPDIR says. Without both rules
+    # every `python3 - <<EOF` fails.
+    '(allow file-write* (literal "/private/var/tmp") (regex #"^/private/var/tmp/sh-thd[^/]*$"))',
+    "(deny file-read* %s)" % " ".join(map(tree, hidden)),
+    # The repo may sit inside a hidden directory ...
+    "(allow file-read* %s %s)" % (tree(repo), tree(gitdir))]
+# ... or contain one, when it is the home directory itself.
+inside = [h for h in hidden if h.startswith((repo + "/", gitdir + "/"))]
+if inside:
+    rules.append("(deny file-read* %s)" % " ".join(map(tree, inside)))
+rules += ["(deny signal)", "(allow signal (target same-sandbox))",
+    # Each of these gets another process, outside the sandbox, to do the work.
+    "(deny appleevent-send)", "(deny lsopen)", "(deny job-creation)", "(deny user-preference-write)",
+    '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.nsurlsessiond")'
+    ' (global-name "com.apple.pasteboard.1"))']
+with open(box + "/policy.sb", "w") as f:
+    f.write("\n".join(rules) + "\n")
+
+# env -i: API keys are usually exported. PYTHONDONTWRITEBYTECODE covers imports;
+# py_compile ignores it, so the prefix sends what that writes to scratch. npm
+# fails on a ~/.npmrc it cannot read, so it is pointed at an empty one. Swift will
+# not compile unless it can write its module cache.
+shell = box + "/shell"
+fixed = {"TMPDIR": scratch, "TMPPREFIX": scratch + "/zsh", "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPYCACHEPREFIX": scratch + "/pycache", "NPM_CONFIG_USERCONFIG": "/dev/null",
+    "CLANG_MODULE_CACHE_PATH": scratch + "/modules"}
+kept = [k for k in "PATH HOME USER LOGNAME SHELL LANG LC_ALL LC_CTYPE TERM".split() if k in os.environ]
+with open(shell, "w") as f:
+    f.write("#!/bin/bash\nexec /usr/bin/env -i %s %s %s -f %s /bin/bash \"$@\"\n" % (
+        " ".join('%s="$%s"' % (k, k) for k in kept),
+        " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in fixed.items()),
+        shlex.quote(tool), shlex.quote(box + "/policy.sb")))
+os.chmod(shell, 0o700)
+
+with open(box + "/tools.ts", "w") as f:
+    f.write("const shell = %s;\n" % q(shell) + """
+import { execFile } from "node:child_process";
+import { createBashToolDefinition, createReadToolDefinition } from "@earendil-works/pi-coding-agent";
+const run = (script, path) => new Promise((done, fail) =>
+  execFile(shell, ["-c", script, "sh", path], { encoding: "buffer", maxBuffer: 1 << 28 },
+    (error, out, err) => error ? fail(new Error(err.toString().trim() || "cannot read " + path)) : done(out)));
+export default function (pi) {
+  pi.registerTool(createBashToolDefinition(process.cwd(), { shellPath: shell }));
+  pi.registerTool(createReadToolDefinition(process.cwd(), { operations: {
+    readFile: (path) => run('cat -- "$1"', path),
+    access: async (path) => { await run('test -r "$1"', path); },
+  } }));
+}
+""")
+SANDBOX_PY
+}
+
+# Ordinary work has to succeed and each escape has to be refused, because a
+# sandbox that starts but confines nothing looks exactly like a working one. The
+# write is aimed at SANDBOX, so a failed check never touches the user's repo.
+check_sandbox() {
+  "$SANDBOX/shell" -c 'git status --porcelain >/dev/null 2>&1 && python3 - "$1" <<CHECK
+import os, socket, sys
+open(os.environ["TMPDIR"] + "/check", "w").close()
+for attempt in (lambda: open(sys.argv[1] + "/check", "w"),
+                lambda: socket.create_connection(("127.0.0.1", 9), 2)):
+    try:
+        attempt()
+        sys.exit("it did not block a write or a connection")
+    except PermissionError:
+        pass
+    except OSError as e:
+        sys.exit("it did not block a connection: %s" % e)
+print("confined")
+CHECK' sh "$SANDBOX" 2>&1 </dev/null
+}
+
+# Loaded with --no-extensions: a tool from one of the user's own extensions would
+# run outside the sandbox.
+PI_TOOLS=(--no-extensions -e "$SANDBOX/tools.ts" --tools read,bash)
+if SANDBOX_TOOL=$(command -v sandbox-exec 2>/dev/null); then
+  WHY=$(write_sandbox "$SANDBOX_TOOL" 2>&1 && check_sandbox) || true
+else
+  WHY="it needs sandbox-exec, which only macOS has"
+fi
+SANDBOXED=1
+if [ "$WHY" != "confined" ]; then
+  SANDBOXED=0
+  LOOSE=0   # that prompt invites the model to run the code under review
+  # pi has no sandbox of its own: this drops the edit tools, but bash can still write.
+  PI_TOOLS=(--exclude-tools edit,write)
+  note "this review is NOT sandboxed, so the model's commands run with your permissions ($(printf '%s' "$WHY" | tail -1))"
+fi
 
 # llama-server and MTPLX own their model for the life of the process, so the
 # load/unload below is LM Studio only.
@@ -422,9 +550,6 @@ DEFECT: `=+` reassigns total to +amount instead of adding to it.
 FAILURE: Summing [5, 5] returns 5, not 10.
 When there are no defects the last line of your message is exactly: No findings.'
   METHOD=""
-  # Experiments copy the code under review. Without a directory that cleanup
-  # deletes, private code stays in the system temp directory after the review.
-  SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/local-review-scratch.XXXXXX") || die "could not create a scratch dir"
   PROCEDURE="Start with git status --short && ${DIFF_CMD}, then investigate however you see fit: read whatever files you need, search for callers, and run read-only commands or short experiments outside the repository to check a suspicion. Put every file an experiment needs in ${SCRATCH} and nowhere else."
   # The summary is for whoever checks this review: a bare "No findings." gives
   # them nothing to check, and a missed defect is often described in it as if it
@@ -451,12 +576,8 @@ fi
 
 # --- run ---------------------------------------------------------------------
 # Not exec'd: the process has to survive to run the unload trap.
-# --exclude-tools drops the mutation tools, but pi has NO OS-enforced sandbox
-# and its bash tool can still write. For enforced read-only, use the Codex
-# path in SKILL.md instead.
-#
-# The ${a[@]+"${a[@]}"} guard is required: macOS ships bash 3.2, where
-# expanding an empty array under `set -u` is an unbound-variable error.
+# PI_TOOLS is what puts the model's commands in the sandbox, so every pi call
+# needs it.
 
 run_pi() {
   # No --thinking here on purpose: pi only sends a reasoning level when the
@@ -470,7 +591,7 @@ run_pi() {
   # measured arm (which thinks -- docs/thinking-off.md); a thinking-off entry
   # reproduced that experiment's runaway on MTPLX too (docs/mtplx.md).
   pi --provider "$PROVIDER" --model "$MODEL" \
-    --no-session -nc -ns --exclude-tools edit,write \
+    --no-session -nc -ns "${PI_TOOLS[@]}" \
     --system-prompt "$SYSTEM_PROMPT" --mode json \
     -p "$PROMPT" </dev/null
 }
@@ -483,22 +604,20 @@ if [ "$VERIFY" -eq 1 ]; then
   FDIR=$(mktemp -d "${TMPDIR:-/tmp}/local-review-findings.XXXXXX") || die "could not create a temp dir"
 fi
 
-# The model has a shell and can edit the repo despite the prompt. Compared around
-# a loose run so the user hears about it; nothing is reverted, because the change
-# may be the user's own edit made meanwhile.
+# The sandbox should make a change to the repo impossible. Compared around a loose
+# run anyway, so the user hears about it if it does not; nothing is reverted,
+# because the change may be the user's own edit made meanwhile.
 # Untracked files are hashed separately: git shows their names, not their contents.
 tree_state() {
   { git status --porcelain; $DIFF_CMD
     git ls-files --others --exclude-standard -z | xargs -0 cksum --; } 2>/dev/null </dev/null | cksum
 }
 if [ "$LOOSE" -eq 1 ]; then
-  note "using the Qwen4 prompt, which may run the code under review (--strict for code you do not trust)"
+  note "using the Qwen4 prompt, which may run the code under review, in a sandbox"
   TREE_BEFORE=$(tree_state || true)
-  # Running the reviewed code would otherwise leave __pycache__ in the repo. The
-  # first setting covers imports; py_compile ignores it, so the second sends what
-  # it writes to the scratch directory.
-  export TMPDIR="$SCRATCH" PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX="$SCRATCH/pycache"
 fi
+# pi saves long command output in TMPDIR and tells the model to read it there.
+if [ "$SANDBOXED" -eq 1 ]; then export TMPDIR="$SCRATCH"; fi
 RC=0
 run_pi >"$RAW" || RC=$?
 if [ "$LOOSE" -eq 1 ] && [ "$(tree_state || true)" != "$TREE_BEFORE" ]; then
@@ -740,7 +859,7 @@ if [ "$VERIFY" -eq 1 ] && [ "$AUDIT" -eq 4 ]; then
 HARD BUDGET: at most 3 rounds of tool calls, then give your verdict.
 $(cat "$vf")"
     pi --provider "$PROVIDER" --model "$MODEL" \
-      --no-session -nc -ns --exclude-tools edit,write \
+      --no-session -nc -ns "${PI_TOOLS[@]}" \
       --system-prompt "$VERIFY_SYSTEM_PROMPT" --mode json \
       -p "$VPROMPT" </dev/null >"$VRAW" 2>/dev/null || true
     # Same trust gate as the audit: only a FINISHED assistant message is a

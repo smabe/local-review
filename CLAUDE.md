@@ -78,6 +78,7 @@ a failure that was measured, not anticipated:
    lock in `~/.cache/local-review` serialises whole runs. Nothing ever reclaims
    a lock it did not create. The model is unloaded from an EXIT trap, and only
    if this run is what loaded it.
+   The sandbox is built and checked here too, before the model loads.
 4. **Prompt assembly** — a reviewer system prompt replaces pi's default
    coding-assistant one, plus a round-capped user prompt and an optional intent
    frame. An `--angle` run swaps in that angle's own single-class system prompt
@@ -148,10 +149,16 @@ list and the evidence.
   and asks for the findings, then a short summary (docs/qwen4-loose-harness.md,
   docs/qwen4-findings-first.md). Keep that order: with the summary first it
   lost a known bug on the big diff (docs/qwen4-summary-verdict.md). Do not
-  extend it to another model or build without benching it there. It may run the code under review, so `--strict` has to keep
-  selecting the standard prompt.
-- **`--exclude-tools edit,write` is advisory.** pi has no OS-enforced sandbox and
-  its bash tool can still write. For untrusted diffs use
+  extend it to another model or build without benching it there. It may run the code under review, so a review that is
+  not sandboxed must fall back to the standard prompt.
+- **Every `pi` call in review.sh takes `PI_TOOLS`.** That array is what puts the
+  model's commands and file reads in the sandbox (docs/sandbox-spec.md, macOS only).
+  A call without it runs with the user's permissions. The sandbox files live in
+  `SANDBOX`, never in `SCRATCH`: the model can write to `SCRATCH`, and could loosen a
+  policy it can edit. Do not let it write `xcrun`'s cache either, however noisy the
+  errors, because that cache decides which binaries run later outside the sandbox.
+- **`--exclude-tools edit,write`, the fallback, is advisory.** Without the sandbox
+  pi's bash tool can still write. For untrusted diffs use
   `codex exec --sandbox read-only`.
 - **`--intent` inherits every error in the intent's source.** It makes the stated
   intent unfalsifiable, which also holds when the intent is wrong.
