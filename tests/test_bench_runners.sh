@@ -1515,6 +1515,24 @@ else
     bad "a status-bearing row broke watch_ctx_tiers.py:
 $(cat "$FX/status-out.txt")"
 fi
+# Exit 5 is a finished review the audit could not sort, so its score cells say
+# nothing about what the model found or made up.
+cat > "$FX/read_exit5.py" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import watch_ctx_tiers as watch
+
+row = {"exit": "5", "run": "1", "case": sys.argv[2], "nfind": "0", "found": "1",
+       "found_any": "1", "hits": "4", "other": "0", "bugs": "", "status": ""}
+verdict = watch.big_verdict if sys.argv[2] == "bigdiff" else watch.small_verdict
+_, text = verdict(row)
+assert text == "unsorted, read it", f"exit 5 on {sys.argv[2]} is shown as {text!r}"
+PY
+for _case in clean offbyone bigdiff; do
+    if _out=$(python3 "$FX/read_exit5.py" "$FX" "$_case" 2>&1); then ok; else
+        bad "the live monitor scored an exit-5 row: $(printf '%s' "$_out" | tail -1)"; fi
+done
 if python3 "$ROOT/bench/summarize_ctx_tiers.py" > "$TMP/summarize.txt" 2>&1; then
     ok
 else
@@ -2436,6 +2454,14 @@ esac
 case "$_l96" in
     *1/1*) ok ;;
     *) bad "the unmarked defect row did not survive the filter: $_l96" ;;
+esac
+# Exit 5 is a finished review the audit could not sort, so a clean case that ends
+# that way must not be reported as passed.
+sed -i.bak 's/^\(qwen38-nothink-ctx64k	clean	1	\)3	/\15	/' "$SUMF/results.tsv"
+_l64=$(python3 "$SUMF/summarize_ctx_tiers.py" 2>&1 | grep 'ctx64k' | head -1)
+case "$_l64" in
+    *"1 unusable"*) ok ;;
+    *) bad "an exit-5 clean row was not reported as unusable: $_l64" ;;
 esac
 # A marked run's `secs` is real but truncated (the runner records elapsed time
 # whatever went wrong), so it must not reach the latency median either.

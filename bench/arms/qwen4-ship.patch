@@ -1,0 +1,299 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 718e2be..e3e6b03 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -140,6 +140,11 @@ list and the evidence.
+   the "silently … spend your output on the verdict" clause is what stops the
+   analysis flooding the thinking channel until the generation cap eats the
+   verdict — a phrasing without it produced no-verdict runs.
++- **Qwen4 is the one exception to the budget and Method rules above.**
++  `qwen4-35b-a3b-oq4e-mtp` gets a looser prompt that keeps only rules 1 and 2
++  (docs/qwen4-loose-harness.md). Do not extend it to another model or build
++  without benching it there. It may run the code under review, so `--strict` has to keep
++  selecting the standard prompt.
+ - **`--exclude-tools edit,write` is advisory.** pi has no OS-enforced sandbox and
+   its bash tool can still write. For untrusted diffs use
+   `codex exec --sandbox read-only`.
+diff --git a/README.md b/README.md
+index 8d984d3..0b178ef 100644
+--- a/README.md
++++ b/README.md
+@@ -168,6 +168,7 @@ unloads it afterwards.
+ | `--rounds N` | round budget, default 3 — a round is one turn, which may issue several tool calls (prompt v8); raise to 4–5 when the review needs a codebase search pass |
+ | `--angle stalecomment` | opt-in single-class pass: reports ONLY comments and docstrings the changed code contradicts, quoting the comment line — the one class rule 2 bans from the default pass. It replaces the general review for that run, so run it in addition to the default pass, never instead; its exit 0 says nothing about correctness bugs. Measured fabrication-free (docs/angle-stale-comment.md); mutually exclusive with `--intent` |
+ | `--verify` | opt-in second stage: each validated finding is adversarially re-checked by a verifier pass; refuted findings are dropped from the verdict but stay printed with the refutation reason. All findings refuted → exit 0 with a loud note. Measured: 14/14 true findings retained, 8/8 provably-false refuted (docs/verifier-pass.md, docs/verify-flag.md). Costs one generation per finding |
++| `--strict` | use the standard budgeted prompt on Qwen4 too. Pass it for code you do not trust: Qwen4's own prompt lets it run the code under review. `--intent`, `--angle` and `--rounds` imply it. No effect on other models |
+ | `--json` | print pi's raw event stream instead of the review; every run is audited either way |
+ | `--provider NAME` | `llamaserver` (default), `mtplx`, or `lmstudio`. `LOCAL_REVIEW_PROVIDER` in the environment changes the default |
+ | `--model ID` | model id as declared in `~/.pi/agent/models.json`; required whenever `--provider` is not the default. `LOCAL_REVIEW_MODEL` in the environment changes the default and counts as explicit |
+@@ -327,6 +328,7 @@ someone else's stated intent.
+ | `docs/bench-hardening-spec.md` | the consensus spec behind the bench row schema, provenance columns, and resume semantics |
+ | `docs/verifier-pass.md` | the verifier capability probe: 14/14 retention, 8/8 refutation on a 13-item corpus |
+ | `docs/verify-flag.md` | the `--verify` wiring: design, decision rule, post-ship hardening, measured results |
++| `docs/qwen4-loose-harness.md`, `docs/qwen4-prompt-shipped.md` | the looser prompt Qwen4 gets by default, and the check of the shipped version |
+ | `docs/rounds-experiment.md` | `--rounds 6` on the big diff: no ship — the 3-round cap stands on merit |
+ | `docs/bold-finder-experiment.md` | relaxing unsure-omit under `--verify`: no ship (a trade), and the discovered `rename_prefix` bug |
+ | `docs/mtplx.md` | MTPLX as a served engine: every probe, the thinking-off runaway that forced a thinking-on entry, the bench arms and decision rule |
+diff --git a/scripts/review.sh b/scripts/review.sh
+index 1f1b5d6..45f38bb 100755
+--- a/scripts/review.sh
++++ b/scripts/review.sh
+@@ -34,6 +34,9 @@ MODEL_EXPLICIT=0
+ [ -n "${LOCAL_REVIEW_MODEL:-}" ] && MODEL_EXPLICIT=1
+ CONTEXT_LENGTH=49152
+ ROUNDS=3
++STRICT=0
++LOOSE=0
++SCRATCH=""
+ INTENT=""
+ ANGLE=""
+ VERIFY=0
+@@ -58,7 +61,7 @@ note() { printf 'local-review: %s\n' "$1" >&2; }
+ usage() {
+   cat >&2 <<'USAGE'
+ usage: review.sh [--intent SENTENCE] [--angle NAME] [--rounds N] [--json]
+-                 [--provider NAME] [--model ID]
++                 [--strict] [--provider NAME] [--model ID]
+ 
+   --intent SENTENCE  Judge changes against this stated intent. One sentence,
+                      about the change only. The reviewer treats anything
+@@ -68,6 +71,11 @@ usage: review.sh [--intent SENTENCE] [--angle NAME] [--rounds N] [--json]
+                      may issue several tool calls. Raise to 4-5 when the
+                      review needs a codebase search pass. The cap is a
+                      stability guard, not a speed knob.
++  --strict           Use the standard budgeted prompt on Qwen4 too. By default
++                     Qwen4 gets a looser prompt that finds more but may run
++                     the code under review, so pass this for code you do not
++                     trust. It lowers that risk; it is not a sandbox. --intent,
++                     --angle and --rounds imply it.
+   --angle NAME       Run a single-class angle pass instead of the general
+                      review. The only angle is 'stalecomment' (comments and
+                      docstrings the changed code contradicts) -- an opt-in
+@@ -100,10 +108,11 @@ USAGE
+ 
+ while [ $# -gt 0 ]; do
+   case "$1" in
+-    --intent)   [ $# -ge 2 ] || usage; INTENT="$2"; shift 2 ;;
+-    --angle)    [ $# -ge 2 ] || usage; [ -n "$2" ] || usage; ANGLE="$2"; shift 2 ;;
++    --intent)   [ $# -ge 2 ] || usage; INTENT="$2"; STRICT=1; shift 2 ;;
++    --angle)    [ $# -ge 2 ] || usage; [ -n "$2" ] || usage; ANGLE="$2"; STRICT=1; shift 2 ;;
+     --verify)   VERIFY=1; shift ;;
+-    --rounds)   [ $# -ge 2 ] || usage; ROUNDS="$2"; shift 2 ;;
++    --rounds)   [ $# -ge 2 ] || usage; ROUNDS="$2"; STRICT=1; shift 2 ;;
++    --strict)   STRICT=1; shift ;;
+     --json)     RAW_STREAM=1; shift ;;
+     --provider) [ $# -ge 2 ] || usage; PROVIDER="$2"; shift 2 ;;
+     --model)    [ $# -ge 2 ] || usage; MODEL="$2"; MODEL_EXPLICIT=1; shift 2 ;;
+@@ -144,6 +153,15 @@ case "$ROUNDS" in
+ esac
+ [ "$ROUNDS" -ge 1 ] || die "--rounds must be at least 1"
+ 
++# Qwen4 gets its own prompt. Fewer rules and no round budget took it from 6 to 18
++# of 30 documented data-loss defects (docs/qwen4-loose-harness.md). Matched
++# exactly: another build of the same model is unmeasured, so bench it before
++# adding its id. The parser sets STRICT for --intent and --angle, which were
++# never measured with this prompt, and for --rounds, since it has no budget.
++if [ "$STRICT" -eq 0 ] && [ "$MODEL" = "qwen4-35b-a3b-oq4e-mtp" ]; then
++  LOOSE=1
++fi
++
+ # --- preconditions -----------------------------------------------------------
+ 
+ command -v pi >/dev/null 2>&1 \
+@@ -258,6 +276,7 @@ cleanup() {
+     "$LMS" unload "$MODEL" >/dev/null 2>&1 || note "unload failed -- '$LMS ps' to check"
+   fi
+   if [ -n "$FDIR" ]; then rm -rf "$FDIR"; fi
++  if [ -n "$SCRATCH" ]; then rm -rf "$SCRATCH"; fi
+   if [ -n "$LOCK" ]; then rm -rf "$LOCK"; fi  # last: the unload is what it guards
+ }
+ trap cleanup EXIT
+@@ -383,8 +402,31 @@ else
+ Method: as you read each changed function, first determine that function's purpose — what it is supposed to do, judged from its name, docstring, comments, and callers — and only then judge its added or edited lines against that purpose. A line that contradicts its own function's purpose is a defect, even when the line looks correct on its own. Do this silently while reading; keep any deliberation brief, and spend your output on the verdict itself."
+ fi
+ 
++PROCEDURE="HARD BUDGET: at most ${ROUNDS} rounds of tool calls, then give your verdict. A round is one turn; a turn may issue several tool calls, and one command may read every changed file. Batch: round 1: git status --short && ${DIFF_CMD}; round 2: read all changed files in a single command."
++
++if [ "$LOOSE" -eq 1 ]; then
++  # Rules 1 and 2 and the output format are the standard prompt's, word for word:
++  # they are what stops fabricated findings, and the audit parses the format.
++  SYSTEM_PROMPT='You are a code reviewer. You do not write, fix, or explain code, and you do not summarize changes.
++Your entire output is either a list of defects or the exact string "No findings." — never both.
++Rules you must obey:
++1. Report a defect ONLY if you can quote the exact offending line verbatim from a file you have actually read this session. If you cannot quote the line, the defect does not exist and you must not report it.
++2. Defects live in code and in configuration that affects behaviour (CI files, manifests, build and runtime settings). Never report that documentation, comments, prose, or a README "should" say or enforce something.
++Each finding uses four labeled lines; keep every value on the same line as its label. One complete example (synthetic -- never echo it):
++FILE: example/demo.py:12
++QUOTE: total =+ amount
++DEFECT: `=+` reassigns total to +amount instead of adding to it.
++FAILURE: Summing [5, 5] returns 5, not 10.
++When there are no defects your entire message is exactly: No findings.'
++  METHOD=""
++  # Experiments copy the code under review. Without a directory that cleanup
++  # deletes, private code stays in the system temp directory after the review.
++  SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/local-review-scratch.XXXXXX") || die "could not create a scratch dir"
++  PROCEDURE="Start with git status --short && ${DIFF_CMD}, then investigate however you see fit: read whatever files you need, search for callers, and run read-only commands or short experiments outside the repository to check a suspicion. Put every file an experiment needs in ${SCRATCH} and nowhere else."
++fi
++
+ PROMPT="${OPENING}${METHOD}
+-HARD BUDGET: at most ${ROUNDS} rounds of tool calls, then give your verdict. A round is one turn; a turn may issue several tool calls, and one command may read every changed file. Batch: round 1: git status --short && ${DIFF_CMD}; round 2: read all changed files in a single command.
++${PROCEDURE}
+ Untracked files do not appear in ${DIFF_CMD}: enumerate them with git ls-files --others --exclude-standard and read them directly. Do not run git add.
+ Report each defect in exactly this form, most severe first:
+ FILE: path/to/file.py:LINE
+@@ -432,8 +474,26 @@ RAW=$(mktemp "${TMPDIR:-/tmp}/local-review.XXXXXX") || die "could not create a t
+ if [ "$VERIFY" -eq 1 ]; then
+   FDIR=$(mktemp -d "${TMPDIR:-/tmp}/local-review-findings.XXXXXX") || die "could not create a temp dir"
+ fi
++
++# The model has a shell and can edit the repo despite the prompt. Compared around
++# a loose run so the user hears about it; nothing is reverted, because the change
++# may be the user's own edit made meanwhile.
++# Untracked files are hashed separately: git shows their names, not their contents.
++tree_state() {
++  { git status --porcelain; $DIFF_CMD
++    git ls-files --others --exclude-standard -z | xargs -0 cksum --; } 2>/dev/null </dev/null | cksum
++}
++if [ "$LOOSE" -eq 1 ]; then
++  note "using the Qwen4 prompt, which may run the code under review (--strict for code you do not trust)"
++  TREE_BEFORE=$(tree_state || true)
++  # Importing the reviewed code would otherwise leave __pycache__ in the repo.
++  export TMPDIR="$SCRATCH" PYTHONDONTWRITEBYTECODE=1
++fi
+ RC=0
+ run_pi >"$RAW" || RC=$?
++if [ "$LOOSE" -eq 1 ] && [ "$(tree_state || true)" != "$TREE_BEFORE" ]; then
++  note "the working tree changed during this review -- check git status and git diff"
++fi
+ 
+ # --json hands back the raw evidence, but still gets audited: a zero-tool-call
+ # run is exactly what someone reaches for --json to detect.
+diff --git a/skill/SKILL.md b/skill/SKILL.md
+index ac4e137..b6131d6 100644
+--- a/skill/SKILL.md
++++ b/skill/SKILL.md
+@@ -29,6 +29,7 @@ to get subtly wrong.
+ | `--rounds N` | default 3; raise to 4–5 when the review needs a codebase search pass |
+ | `--angle stalecomment` | opt-in single-class pass for stale comments/docstrings the changed code contradicts — the class the default pass is banned from reporting. Replaces the general review for that run: run it in addition to the default pass, never instead (its exit 0 says nothing about correctness bugs). Anchors findings on the comment line; mutually exclusive with `--intent` |
+ | `--verify` | adversarially re-check each finding with a second model pass; refuted findings drop from the verdict (all-refuted → exit 0) but stay printed as evidence. Measured 14/14 retention / 8/8 refutation. One extra generation per finding |
++| `--strict` | use the standard budgeted prompt on Qwen4 too. Pass it for code you do not trust: Qwen4's own prompt lets it run the code under review. `--intent`, `--angle` and `--rounds` imply it. No effect on other models |
+ | `--json` | print pi's raw event stream instead of the review |
+ | `--provider` / `--model` | switch engine/model — any id declared in `~/.pi/agent/models.json`, under `llamaserver`, `mtplx`, or `lmstudio`. E.g. `--provider lmstudio --model qwen/qwen3-coder-30b` for the ~5s fast tier on SMALL diffs (it false-cleans large ones), or `--provider mtplx --model qwen38-mtplx` for Qwen3.8 on the MTPLX daemon (:8000; ~2x llama-server's decode speed — docs/mtplx.md in the public repo has the rows). `LOCAL_REVIEW_PROVIDER` / `LOCAL_REVIEW_MODEL` in the environment change this machine's default |
+ 
+@@ -100,6 +101,21 @@ the recall, and the brevity/"spend output on the verdict" clause prevents the
+ analysis flooding the thinking channel until the generation cap kills the
+ verdict (measured failure of an earlier phrasing).
+ 
++### Qwen4 gets a looser prompt
++
++`qwen4-35b-a3b-oq4e-mtp` gets its own prompt: rules 1 and 2 and the output format
++stay, the other rules, the method line and the round budget go, and the model
++investigates freely. It found 18 of 30 documented data-loss defects against 6
++with the standard prompt, with 3 false alarms in 50 clean runs against 1, at
++about twice the time (docs/qwen4-loose-harness.md in the public repo). Other
++models and builds were not measured with it and do not get it.
++
++It may run the code under review, and pi has no sandbox. Use `--strict` for code
++from an author you do not trust, which lowers that risk but does not enforce
++anything. The script gives each run a scratch directory and deletes it, and warns
++if the working tree changed during the review. The model can still write
++elsewhere.
++
+ ## The intent frame, and what it costs
+ 
+ When the diff's intent is known — it usually is, since the session invoking
+diff --git a/tests/test_local_review_audit.sh b/tests/test_local_review_audit.sh
+index ce9e1bb..454eeaa 100755
+--- a/tests/test_local_review_audit.sh
++++ b/tests/test_local_review_audit.sh
+@@ -378,7 +378,7 @@ open(sys.argv[2], "w").write(
+     "set -u\n"
+     'die() { printf "die: %s\\n" "$1" >&2; exit 1; }\n'
+     'note() { printf "note: %s\\n" "$1" >&2; }\n'
+-    'RAW=""; FDIR=""; LOADED_BY_US=0; LMS=/usr/bin/true; MODEL=stub\n'
++    'RAW=""; FDIR=""; SCRATCH=""; LOADED_BY_US=0; LMS=/usr/bin/true; MODEL=stub\n'
+     + src[start:end] + "\n"
+ )
+ PY
+@@ -637,6 +637,81 @@ case "$out" in
+   *) bad "the refusal should say how to start MTPLX" ;;
+ esac
+ 
++# --- the loose prompt: Qwen4 only, and contained ------------------------------
++# docs/qwen4-loose-harness.md: Qwen4 reviews better with fewer rules and no round
++# budget, but that prompt lets it run the code under review. So it must never
++# reach another model, --strict must turn it off, and what it writes must go to
++# a directory that is deleted afterwards. The stub records what pi was given.
++LSTUBS="$TMP/lstubs"; mkdir -p "$LSTUBS"; cp "$MSTUBS/lms" "$LSTUBS/lms"
++cat > "$LSTUBS/pi" <<LPISTUB
++#!/usr/bin/env bash
++printf '%s\n' "\$@" > "$TMP/loose.args"
++printf '%s\n' "\${TMPDIR:-}" > "$TMP/loose.tmpdir"
++printf '%s\n' "\${PYTHONDONTWRITEBYTECODE:-}" > "$TMP/loose.nobytecode"
++if [ -d "\${TMPDIR:-}" ]; then echo x > "\$TMPDIR/left-by-review"; fi
++if [ -n "\${STUB_TOUCH:-}" ]; then echo 'y = 2' >> "\$STUB_TOUCH"; fi
++exec "$STUBS/pi"
++LPISTUB
++chmod +x "$LSTUBS/pi"
++mkdir -p "$TMP/usertmp"
++loose_run() { # $1=model  $2.. = flags; leaves $TMP/loose.{args,tmpdir,err}, sets rc
++    local model="$1"; shift
++    rm -f "$TMP"/loose.*
++    ( cd "$REPO" && PATH="$LSTUBS:$PATH" HOME="$TMP/home" TMPDIR="$TMP/usertmp" \
++        LOCAL_REVIEW_MTPLX_URL="file://$TMP/mtplx-endpoint" \
++        bash "$SCRIPT" --provider mtplx --model "$model" "$@" >/dev/null 2>"$TMP/loose.err" )
++    rc=$?
++}
++sent() { grep -qF -- "$1" "$TMP/loose.args"; }
++Q4=qwen4-35b-a3b-oq4e-mtp
++
++loose_run "$Q4"
++[ "$rc" -eq 0 ] && ok || bad "a clean loose review should exit 0, got $rc"
++sent "investigate however you see fit" && ok || bad "Qwen4 did not get the loose prompt"
++sent "HARD BUDGET" && bad "the loose prompt still carries the round budget" || ok
++sent "If you are unsure, omit it" && bad "the loose prompt still carries the dropped rules" || ok
++sent "quote the exact offending line verbatim" && ok || bad "the loose prompt lost rule 1"
++sent "Never report that documentation, comments, prose" && ok || bad "the loose prompt lost rule 2"
++ldir=$(cat "$TMP/loose.tmpdir")
++[ "$ldir" != "$TMP/usertmp" ] && ok || bad "the loose review ran in the caller's own TMPDIR"
++sent "$ldir" && ok || bad "the loose prompt does not name the scratch directory"
++[ -z "$(ls -A "$TMP/usertmp")" ] && ok || bad "a loose review left files in TMPDIR: $(ls -A "$TMP/usertmp")"
++[ "$(cat "$TMP/loose.nobytecode")" = 1 ] && ok || bad "a loose review can write __pycache__ into the repo"
++grep -q -- '--strict' "$TMP/loose.err" && ok || bad "a loose review does not say how to avoid running untrusted code"
++grep -q 'working tree changed' "$TMP/loose.err" && bad "an untouched tree was reported as changed" || ok
++
++# The measured prompt has to come back whole in each of these cases.
++strict_is() { # $1=label  $2=model  $3.. = flags
++    local label="$1"; shift
++    loose_run "$@"
++    sent "HARD BUDGET" && ! sent "investigate however you see fit" \
++      && [ "$(cat "$TMP/loose.tmpdir")" = "$TMP/usertmp" ] \
++      && ok || bad "$label did not get the budgeted prompt"
++}
++strict_is "--strict"                  "$Q4" --strict
++strict_is "another model"             qwen38-mtplx
++strict_is "an unmeasured Qwen4 build" qwen4-35b-a3b-gguf
++# An unset variable in a wrapper arrives as an empty value, and the flag still
++# has to mean what its help text says.
++strict_is "an empty --intent"         "$Q4" --intent ""
++strict_is "--intent on Qwen4"         "$Q4" --intent "Rename x."
++strict_is "--angle on Qwen4"          "$Q4" --angle stalecomment
++strict_is "--rounds on Qwen4"         "$Q4" --rounds 3
++
++# The model has a shell, so nothing stops it editing the repo. Say so if it did.
++printf 'z = 1\n' > "$REPO/tracked.py"
++git -C "$REPO" add tracked.py
++STUB_TOUCH=tracked.py loose_run "$Q4"
++grep -q 'working tree changed' "$TMP/loose.err" && ok || bad "an edited file was not reported after a loose review"
++[ "$rc" -eq 0 ] && ok || bad "the changed-tree warning rewrote the exit status to $rc"
++git -C "$REPO" rm -qf --cached tracked.py; rm -f "$REPO/tracked.py"
++# An untracked file is part of the review, but neither git diff nor git status
++# shows a further edit to one.
++cp "$REPO/a.py" "$TMP/a.py.orig"
++STUB_TOUCH=a.py loose_run "$Q4"
++grep -q 'working tree changed' "$TMP/loose.err" && ok || bad "an edited untracked file was not reported after a loose review"
++cp "$TMP/a.py.orig" "$REPO/a.py"
++
+ # --- the two copies must not drift --------------------------------------------
+ # review.sh is safety-critical and lives in two repos. Hand-porting it is what
+ # shipped known false-clean bugs to the public mirror once already, so identity

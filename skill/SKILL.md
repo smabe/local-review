@@ -29,6 +29,7 @@ to get subtly wrong.
 | `--rounds N` | default 3; raise to 4–5 when the review needs a codebase search pass |
 | `--angle stalecomment` | opt-in single-class pass for stale comments/docstrings the changed code contradicts — the class the default pass is banned from reporting. Replaces the general review for that run: run it in addition to the default pass, never instead (its exit 0 says nothing about correctness bugs). Anchors findings on the comment line; mutually exclusive with `--intent` |
 | `--verify` | adversarially re-check each finding with a second model pass; refuted findings drop from the verdict (all-refuted → exit 0) but stay printed as evidence. Measured 14/14 retention / 8/8 refutation. One extra generation per finding |
+| `--strict` | use the standard budgeted prompt on Qwen4 too. Pass it for code you do not trust: Qwen4's own prompt lets it run the code under review. `--intent`, `--angle` and `--rounds` imply it. No effect on other models |
 | `--json` | print pi's raw event stream instead of the review |
 | `--provider` / `--model` | switch engine/model — any id declared in `~/.pi/agent/models.json`, under `llamaserver`, `mtplx`, or `lmstudio`. E.g. `--provider lmstudio --model qwen/qwen3-coder-30b` for the ~5s fast tier on SMALL diffs (it false-cleans large ones), or `--provider mtplx --model qwen38-mtplx` for Qwen3.8 on the MTPLX daemon (:8000; ~2x llama-server's decode speed — docs/mtplx.md in the public repo has the rows). `LOCAL_REVIEW_PROVIDER` / `LOCAL_REVIEW_MODEL` in the environment change this machine's default |
 
@@ -43,16 +44,23 @@ a lock for its whole load/review/unload cycle, and a second run started
 meanwhile exits immediately saying which process holds it.
 
 **Every run is audited**, and the exit status carries the verdict: **0** clean,
-**4** defects reported, **3** the verdict cannot be trusted. Only 0 means clean. (Exception under `--verify`: all findings refuted → exit 0, with the refuted blocks printed as evidence.)
+**4** defects reported, **5** finished but not sortable, **3** no usable review happened. Only 0 means clean. (Exception under `--verify`: all findings refuted → exit 0, with the refuted blocks printed as evidence.)
 
-A 3 covers every way a run can look clean without being one:
+A 3 means there is nothing to read:
 - no tool call **succeeded**, so the model read nothing (a tool that merely
   started proves nothing — this has already caught a real run against an
   unloaded model whose output read like a review)
 - the message carrying the verdict did not finish — truncated by the token cap,
   aborted, or errored. A cut-off answer reads exactly like a clean one
-- the output is neither an exact clean verdict nor complete findings: a
-  half-emitted block, or "No findings." with explanatory text trailing it
+- the response was empty
+
+A 5 means the review finished but the script could not sort it: plain prose, a
+half-emitted block, a quote that is not in the file, or text after
+"No findings.". Read it and judge it yourself.
+
+Treat every result as leads to check against the code, including a clean one. A
+summary above "No findings." can describe a real defect as if it were harmless,
+so read what it says changed and what it says it did not check.
 
 Only ASSISTANT messages are read as verdicts. Tool results arrive as their own
 messages and carry text — whole file contents — so anything else risks handing
@@ -99,6 +107,26 @@ Both halves of the line are load-bearing — the purpose-first framing carries
 the recall, and the brevity/"spend output on the verdict" clause prevents the
 analysis flooding the thinking channel until the generation cap kills the
 verdict (measured failure of an earlier phrasing).
+
+### Qwen4 gets a looser prompt
+
+`qwen4-35b-a3b-oq4e-mtp` gets its own prompt: rules 1 and 2 and the output format
+stay, the other rules, the method line and the round budget go, the model
+investigates freely, and it ends with a short summary of what it checked. It
+found 24 of 30 documented data-loss defects against 6 with the standard prompt,
+with 6 false alarms in 50 clean runs against 1. It is slower: about 33 seconds
+for a small review against 8, and about 90 for an 18KB diff
+(docs/qwen4-findings-first.md and docs/qwen4-loose-harness.md in the public
+repo). Other models and builds were not measured with it and do not get it.
+
+Read the summary as well as the findings. It sometimes names a real defect that
+the model decided not to report.
+
+It may run the code under review, and pi has no sandbox. Use `--strict` for code
+from an author you do not trust, which lowers that risk but does not enforce
+anything. The script gives each run a scratch directory and deletes it, and warns
+if the working tree changed during the review. The model can still write
+elsewhere.
 
 ## The intent frame, and what it costs
 

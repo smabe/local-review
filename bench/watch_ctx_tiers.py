@@ -112,6 +112,9 @@ def small_verdict(row):
         return RED, "TIMED OUT"
     if exit_code == "3":
         return RED, "untrusted verdict"
+    # A finished review the audit could not sort: the score cells do not apply.
+    if exit_code == "5":
+        return YELLOW, "unsorted, read it"
     if exit_code == "1":
         return RED, "error"
     if case == "clean":
@@ -134,6 +137,8 @@ def big_verdict(row):
         return RED, "TIMED OUT"
     if row["exit"] in ("1", "3"):
         return RED, "untrusted verdict"
+    if row["exit"] == "5":
+        return YELLOW, "unsorted, read it"
     hits, other = int(row["hits"]), int(row["other"])
     if hits == 0:
         return RED, "FALSE CLEAN" if row["exit"] == "0" else "0 known bugs"

@@ -96,16 +96,16 @@ audit_is "real file, real quote"     4 3 "FILE: $TMP/quotegate.py:2 | confidence
 QUOTE: the_real_line = 1
 DEFECT: assigns a constant where a computed value is required
 FAILURE: every caller sees 1"
-audit_is "real file, invented quote" 3 3 "FILE: $TMP/quotegate.py:2 | confidence: high
+audit_is "real file, invented quote" 5 3 "FILE: $TMP/quotegate.py:2 | confidence: high
 QUOTE: invented_line = 99
 DEFECT: assigns a constant where a computed value is required
 FAILURE: every caller sees 99"
 
 # Gate semantics pinned: a fabricated quote anywhere poisons the whole verdict
-# (label counts no longer match valid blocks -> exit 3), a wholesale echo of the
+# (label counts no longer match valid blocks -> exit 5), a wholesale echo of the
 # prompt's worked example dies on its placeholder path, and normalization
 # accepts quotes carried with backticks, collapsed whitespace, or a diff marker.
-audit_is "fabricated quote poisons verdict" 3 3 "FILE: $TMP/quotegate.py:2 | confidence: high
+audit_is "fabricated quote poisons verdict" 5 3 "FILE: $TMP/quotegate.py:2 | confidence: high
 QUOTE: the_real_line = 1
 DEFECT: assigns a constant where a computed value is required
 FAILURE: every caller sees 1
@@ -113,11 +113,11 @@ FILE: $TMP/quotegate.py:1 | confidence: high
 QUOTE: fabricated_line = 42
 DEFECT: also looks wrong
 FAILURE: never happens"
-audit_is "echoed worked example"            3 3 'FILE: example/demo.py:12 | confidence: high
+audit_is "echoed worked example"            5 3 'FILE: example/demo.py:12 | confidence: high
 QUOTE: total =+ amount
 DEFECT: `=+` reassigns total to +amount instead of adding to it.
 FAILURE: Summing [5, 5] returns 5, not 10.'
-audit_is "echoed angle worked example"      3 3 'FILE: example/demo.py:3 | confidence: high
+audit_is "echoed angle worked example"      5 3 'FILE: example/demo.py:3 | confidence: high
 QUOTE: # retries three times before giving up
 DEFECT: The comment claims three retries; the request below runs once with no retry.
 FAILURE: A reader trusting the comment ships code that breaks on the first transient error.'
@@ -130,10 +130,30 @@ QUOTE: \`
 DEFECT: stray backtick opens an unterminated command substitution
 FAILURE: sourcing the file swallows every following line"
 
-# 0 = clean. The clean verdict is the WHOLE output, never a phrase inside it.
+# 0 = clean: the LAST line is exactly the sentinel. Text above it is the
+# reviewer's summary; text after it may take the verdict back.
 audit_is "exact clean verdict"            0 3 'No findings.'
 audit_is "clean verdict, no full stop"    0 3 'No findings'
-audit_is "clean verdict plus chatter"     3 3 'No findings. I could not open two of the files.'
+audit_is "summary, then clean verdict"    0 3 'The change renames a helper. I checked both callers.
+
+No findings.'
+audit_is "text on the sentinel line"      5 3 'No findings. I could not open two of the files.'
+audit_is "text after the sentinel"        5 3 'No findings.
+I could not open two of the files.'
+audit_is "sentinel inside a sentence"     5 3 'I read one file and so far there are no findings.'
+audit_is "incomplete finding, then clean" 5 3 'DEFECT: something looks off
+No findings.'
+# A model that decorates its labels has still reported something.
+audit_is "bold labels, then clean"        5 3 '**FILE:** a.py:1
+**DEFECT:** drops the last row
+
+No findings.'
+audit_is "a finding, then a summary"      4 3 "$FINDING
+
+The change pages a list. I checked the caller, not the template."
+audit_is "summary, then a finding"        4 3 "The change pages a list. I checked the caller.
+
+$FINDING"
 
 # 4 = defects, and only for complete blocks.
 audit_is "one complete finding"           4 3 "$FINDING"
@@ -147,18 +167,18 @@ QUOTE: CFLAGS = -O2
 DEFECT: wrong flag
 FAILURE: build breaks"
 
-# 3 = the verdict could not be established.
-audit_is "labels out of order"            3 3 'DEFECT: bad
+# 5 = the review finished, but a reader has to decide what it says.
+audit_is "labels out of order"            5 3 'DEFECT: bad
 FILE:a.py:1
 QUOTE: x
 FAILURE: boom'
-audit_is "labels present but empty"       3 3 'FILE:
+audit_is "labels present but empty"       5 3 'FILE:
 QUOTE:
 DEFECT:
 FAILURE:'
-audit_is "truncated block"                3 3 'DEFECT: something looks off'
-audit_is "prose instead of a verdict"     3 3 'Overall this looks fine to me.'
-audit_is "non-path FILE value"            3 3 'FILE: I could not determine the file
+audit_is "truncated block"                5 3 'DEFECT: something looks off'
+audit_is "prose instead of a verdict"     5 3 'Overall this looks fine to me.'
+audit_is "non-path FILE value"            5 3 'FILE: I could not determine the file
 QUOTE: x = 1
 DEFECT: bad
 FAILURE: boom'
@@ -171,7 +191,7 @@ QUOTE: $q
 DEFECT: leaks self
 FAILURE: retain cycle survives dismissal"
 done
-audit_is "exact prompt placeholder QUOTE" 3 3 "FILE: $TMP/none/a.swift:12 | confidence: high
+audit_is "exact prompt placeholder QUOTE" 5 3 "FILE: $TMP/none/a.swift:12 | confidence: high
 QUOTE: <the offending line, copied verbatim>
 DEFECT: leaks self
 FAILURE: retain cycle survives dismissal"
@@ -186,14 +206,15 @@ done
 
 # The model really does echo the prompt's own template back when it has
 # nothing to say; a placeholder is not a finding.
-audit_is "echoed prompt template"         3 3 'FILE:LINE | confidence: high|medium|low
+audit_is "echoed prompt template"         5 3 'FILE:LINE | confidence: high|medium|low
 QUOTE: <the offending line, copied verbatim>
 DEFECT: <what is wrong with that line>
 FAILURE: <concrete input or state that produces wrong behaviour>'
-audit_is "ellipsis placeholders"          3 3 'FILE: ...
+audit_is "ellipsis placeholders"          5 3 'FILE: ...
 QUOTE: ...
 DEFECT: ...
 FAILURE: ...'
+# 3 = no usable review happened.
 audit_is "zero tool calls"                3 0 'No findings.'
 audit_is "zero tool calls with findings"  3 0 "$FINDING"
 audit_is "empty response"                 3 2 ''
@@ -378,7 +399,7 @@ open(sys.argv[2], "w").write(
     "set -u\n"
     'die() { printf "die: %s\\n" "$1" >&2; exit 1; }\n'
     'note() { printf "note: %s\\n" "$1" >&2; }\n'
-    'RAW=""; FDIR=""; LOADED_BY_US=0; LMS=/usr/bin/true; MODEL=stub\n'
+    'RAW=""; FDIR=""; SCRATCH=""; LOADED_BY_US=0; LMS=/usr/bin/true; MODEL=stub\n'
     + src[start:end] + "\n"
 )
 PY
@@ -636,6 +657,91 @@ case "$out" in
   *MTPLX*) ok ;;
   *) bad "the refusal should say how to start MTPLX" ;;
 esac
+
+# --- the loose prompt: Qwen4 only, and contained ------------------------------
+# docs/qwen4-loose-harness.md: Qwen4 reviews better with fewer rules and no round
+# budget, but that prompt lets it run the code under review. So it must never
+# reach another model, --strict must turn it off, and what it writes must go to
+# a directory that is deleted afterwards. The stub records what pi was given.
+LSTUBS="$TMP/lstubs"; mkdir -p "$LSTUBS"; cp "$MSTUBS/lms" "$LSTUBS/lms"
+cat > "$LSTUBS/pi" <<LPISTUB
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$TMP/loose.args"
+printf '%s\n' "\${TMPDIR:-}" > "$TMP/loose.tmpdir"
+printf '%s\n' "\${PYTHONDONTWRITEBYTECODE:-}" > "$TMP/loose.nobytecode"
+if [ -d "\${TMPDIR:-}" ]; then echo x > "\$TMPDIR/left-by-review"; fi
+if [ -n "\${STUB_TOUCH:-}" ]; then echo 'y = 2' >> "\$STUB_TOUCH"; fi
+if [ -n "\${STUB_COMPILE:-}" ]; then python3 -m py_compile "\$STUB_COMPILE"; fi
+exec "$STUBS/pi"
+LPISTUB
+chmod +x "$LSTUBS/pi"
+mkdir -p "$TMP/usertmp"
+loose_run() { # $1=model  $2.. = flags; leaves $TMP/loose.{args,tmpdir,err}, sets rc
+    local model="$1"; shift
+    rm -f "$TMP"/loose.*
+    ( cd "$REPO" && PATH="$LSTUBS:$PATH" HOME="$TMP/home" TMPDIR="$TMP/usertmp" \
+        LOCAL_REVIEW_MTPLX_URL="file://$TMP/mtplx-endpoint" \
+        bash "$SCRIPT" --provider mtplx --model "$model" "$@" >/dev/null 2>"$TMP/loose.err" )
+    rc=$?
+}
+sent() { grep -qF -- "$1" "$TMP/loose.args"; }
+Q4=qwen4-35b-a3b-oq4e-mtp
+
+loose_run "$Q4"
+[ "$rc" -eq 0 ] && ok || bad "a clean loose review should exit 0, got $rc"
+sent "investigate however you see fit" && ok || bad "Qwen4 did not get the loose prompt"
+sent "HARD BUDGET" && bad "the loose prompt still carries the round budget" || ok
+sent "If you are unsure, omit it" && bad "the loose prompt still carries the dropped rules" || ok
+sent "quote the exact offending line verbatim" && ok || bad "the loose prompt lost rule 1"
+sent "Never report that documentation, comments, prose" && ok || bad "the loose prompt lost rule 2"
+ldir=$(cat "$TMP/loose.tmpdir")
+[ "$ldir" != "$TMP/usertmp" ] && ok || bad "the loose review ran in the caller's own TMPDIR"
+sent "Give the findings first" && ok || bad "the loose prompt does not put findings before the summary"
+sent "then a short summary" && ok || bad "the loose prompt does not ask for a summary"
+sent "entire verdict message must be exactly" && bad "the loose prompt asks for a summary and forbids one" || ok
+sent "you do not summarize changes" && bad "the loose system prompt still forbids summaries" || ok
+sent "$ldir" && ok || bad "the loose prompt does not name the scratch directory"
+[ -z "$(ls -A "$TMP/usertmp")" ] && ok || bad "a loose review left files in TMPDIR: $(ls -A "$TMP/usertmp")"
+[ "$(cat "$TMP/loose.nobytecode")" = 1 ] && ok || bad "a loose review can write __pycache__ into the repo"
+grep -q -- '--strict' "$TMP/loose.err" && ok || bad "a loose review does not say how to avoid running untrusted code"
+grep -q 'working tree changed' "$TMP/loose.err" && bad "an untouched tree was reported as changed" || ok
+
+# The measured prompt has to come back whole in each of these cases.
+strict_is() { # $1=label  $2=model  $3.. = flags
+    local label="$1"; shift
+    loose_run "$@"
+    sent "HARD BUDGET" && ! sent "investigate however you see fit" \
+      && [ "$(cat "$TMP/loose.tmpdir")" = "$TMP/usertmp" ] \
+      && ok || bad "$label did not get the budgeted prompt"
+}
+strict_is "--strict"                  "$Q4" --strict
+strict_is "another model"             qwen38-mtplx
+strict_is "an unmeasured Qwen4 build" qwen4-35b-a3b-gguf
+# An unset variable in a wrapper arrives as an empty value, and the flag still
+# has to mean what its help text says.
+strict_is "an empty --intent"         "$Q4" --intent ""
+strict_is "--intent on Qwen4"         "$Q4" --intent "Rename x."
+strict_is "--angle on Qwen4"          "$Q4" --angle stalecomment
+strict_is "--rounds on Qwen4"         "$Q4" --rounds 3
+
+# The model has a shell, so nothing stops it editing the repo. Say so if it did.
+printf 'z = 1\n' > "$REPO/tracked.py"
+git -C "$REPO" add tracked.py
+STUB_TOUCH=tracked.py loose_run "$Q4"
+grep -q 'working tree changed' "$TMP/loose.err" && ok || bad "an edited file was not reported after a loose review"
+[ "$rc" -eq 0 ] && ok || bad "the changed-tree warning rewrote the exit status to $rc"
+git -C "$REPO" rm -qf --cached tracked.py; rm -f "$REPO/tracked.py"
+# An untracked file is part of the review, but neither git diff nor git status
+# shows a further edit to one.
+cp "$REPO/a.py" "$TMP/a.py.orig"
+STUB_TOUCH=a.py loose_run "$Q4"
+grep -q 'working tree changed' "$TMP/loose.err" && ok || bad "an edited untracked file was not reported after a loose review"
+cp "$TMP/a.py.orig" "$REPO/a.py"
+# py_compile writes its cache even when PYTHONDONTWRITEBYTECODE is set.
+STUB_COMPILE=a.py loose_run "$Q4"
+[ ! -e "$REPO/__pycache__" ] && ok || bad "compiling the reviewed code left __pycache__ in the repo"
+grep -q 'working tree changed' "$TMP/loose.err" && bad "compiling the reviewed code was reported as a changed tree" || ok
+rm -rf "$REPO/__pycache__"
 
 # --- the two copies must not drift --------------------------------------------
 # review.sh is safety-critical and lives in two repos. Hand-porting it is what

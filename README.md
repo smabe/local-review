@@ -168,6 +168,7 @@ unloads it afterwards.
 | `--rounds N` | round budget, default 3 — a round is one turn, which may issue several tool calls (prompt v8); raise to 4–5 when the review needs a codebase search pass |
 | `--angle stalecomment` | opt-in single-class pass: reports ONLY comments and docstrings the changed code contradicts, quoting the comment line — the one class rule 2 bans from the default pass. It replaces the general review for that run, so run it in addition to the default pass, never instead; its exit 0 says nothing about correctness bugs. Measured fabrication-free (docs/angle-stale-comment.md); mutually exclusive with `--intent` |
 | `--verify` | opt-in second stage: each validated finding is adversarially re-checked by a verifier pass; refuted findings are dropped from the verdict but stay printed with the refutation reason. All findings refuted → exit 0 with a loud note. Measured: 14/14 true findings retained, 8/8 provably-false refuted (docs/verifier-pass.md, docs/verify-flag.md). Costs one generation per finding |
+| `--strict` | use the standard budgeted prompt on Qwen4 too. Pass it for code you do not trust: Qwen4's own prompt lets it run the code under review. `--intent`, `--angle` and `--rounds` imply it. No effect on other models |
 | `--json` | print pi's raw event stream instead of the review; every run is audited either way |
 | `--provider NAME` | `llamaserver` (default), `mtplx`, or `lmstudio`. `LOCAL_REVIEW_PROVIDER` in the environment changes the default |
 | `--model ID` | model id as declared in `~/.pi/agent/models.json`; required whenever `--provider` is not the default. `LOCAL_REVIEW_MODEL` in the environment changes the default and counts as explicit |
@@ -274,17 +275,19 @@ The exit status carries the verdict, so a caller never has to parse prose:
 
 | status | meaning |
 |---|---|
-| 0 | clean — the output was exactly `No findings.` |
+| 0 | clean — the last line was exactly `No findings.`; a summary may sit above it |
 | 4 | defects reported, all well-formed |
-| 3 | the verdict cannot be trusted |
+| 5 | the review finished but is neither clean nor well-formed findings: read it |
+| 3 | no usable review happened |
 | 1 / 2 | error / usage |
 
-A 3 covers every way a run can look clean without being one: **no tool call
+A 3 means there is nothing to read: **no tool call
 succeeded** (a tool that merely *started* proves nothing), the message carrying
-the verdict **did not finish** — truncated, aborted or errored — an empty
-response, a half-emitted finding, or a `No findings.` with explanatory text
-trailing it. A clean verdict has to be the whole output, not a phrase inside
-it. Only 0 means clean. (One documented exception: a `--verify` run whose findings were ALL refuted by the verifier also exits 0 — the refuted blocks and reasons stay printed as evidence.)
+the verdict **did not finish** — truncated, aborted or errored — or the response
+was empty. A 5 means the reviewer said something the script could not sort: plain
+prose, a half-emitted finding, a quote that is not in the file, or text after
+`No findings.`. Read it, because it may report a defect. Only 0 means clean, and
+a 0 covers only what the summary says was checked, so read that too. (One documented exception: a `--verify` run whose findings were ALL refuted by the verifier also exits 0 — the refuted blocks and reasons stay printed as evidence.)
 
 Only assistant messages are read as verdicts: tool results arrive as their own
 messages carrying whole file contents, and parsing those would let a source
@@ -327,6 +330,7 @@ someone else's stated intent.
 | `docs/bench-hardening-spec.md` | the consensus spec behind the bench row schema, provenance columns, and resume semantics |
 | `docs/verifier-pass.md` | the verifier capability probe: 14/14 retention, 8/8 refutation on a 13-item corpus |
 | `docs/verify-flag.md` | the `--verify` wiring: design, decision rule, post-ship hardening, measured results |
+| `docs/qwen4-loose-harness.md`, `docs/qwen4-prompt-shipped.md`, `docs/qwen4-summary-verdict.md`, `docs/qwen4-findings-first.md` | the looser prompt for Qwen4: the first measurement, two versions that were rejected, and the one that ships |
 | `docs/rounds-experiment.md` | `--rounds 6` on the big diff: no ship — the 3-round cap stands on merit |
 | `docs/bold-finder-experiment.md` | relaxing unsure-omit under `--verify`: no ship (a trade), and the discovered `rename_prefix` bug |
 | `docs/mtplx.md` | MTPLX as a served engine: every probe, the thinking-off runaway that forced a thinking-on entry, the bench arms and decision rule |

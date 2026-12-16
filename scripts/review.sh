@@ -34,6 +34,9 @@ MODEL_EXPLICIT=0
 [ -n "${LOCAL_REVIEW_MODEL:-}" ] && MODEL_EXPLICIT=1
 CONTEXT_LENGTH=49152
 ROUNDS=3
+STRICT=0
+LOOSE=0
+SCRATCH=""
 INTENT=""
 ANGLE=""
 VERIFY=0
@@ -58,7 +61,7 @@ note() { printf 'local-review: %s\n' "$1" >&2; }
 usage() {
   cat >&2 <<'USAGE'
 usage: review.sh [--intent SENTENCE] [--angle NAME] [--rounds N] [--json]
-                 [--provider NAME] [--model ID]
+                 [--strict] [--provider NAME] [--model ID]
 
   --intent SENTENCE  Judge changes against this stated intent. One sentence,
                      about the change only. The reviewer treats anything
@@ -68,6 +71,11 @@ usage: review.sh [--intent SENTENCE] [--angle NAME] [--rounds N] [--json]
                      may issue several tool calls. Raise to 4-5 when the
                      review needs a codebase search pass. The cap is a
                      stability guard, not a speed knob.
+  --strict           Use the standard budgeted prompt on Qwen4 too. By default
+                     Qwen4 gets a looser prompt that finds more but may run
+                     the code under review, so pass this for code you do not
+                     trust. It lowers that risk; it is not a sandbox. --intent,
+                     --angle and --rounds imply it.
   --angle NAME       Run a single-class angle pass instead of the general
                      review. The only angle is 'stalecomment' (comments and
                      docstrings the changed code contradicts) -- an opt-in
@@ -89,10 +97,11 @@ usage: review.sh [--intent SENTENCE] [--angle NAME] [--rounds N] [--json]
                      lmstudio models are loaded and unloaded for you.
                      LOCAL_REVIEW_MODEL in the environment changes the default.
 
-Exit status: 0 clean, 1 error, 2 usage, 3 the verdict cannot be trusted (the
-model read nothing, said nothing, or produced output that is neither a clean
-verdict nor well-formed findings), 4 defects were reported. Only 0 means
-clean -- never read a 3 or a 4 that way. With --verify, exit 0 can also mean
+Exit status: 0 clean, 1 error, 2 usage, 3 no usable review happened (the
+model read nothing, said nothing, or was cut off), 4 defects were reported,
+5 the review finished but is neither a clean verdict nor well-formed findings,
+so read it. Only 0 means clean, and it covers only what the reviewer says it
+checked: read the summary above "No findings." if there is one. With --verify, exit 0 can also mean
 "every finding was refuted"; the refuted blocks stay printed as evidence.
 USAGE
   exit 2
@@ -100,10 +109,11 @@ USAGE
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --intent)   [ $# -ge 2 ] || usage; INTENT="$2"; shift 2 ;;
-    --angle)    [ $# -ge 2 ] || usage; [ -n "$2" ] || usage; ANGLE="$2"; shift 2 ;;
+    --intent)   [ $# -ge 2 ] || usage; INTENT="$2"; STRICT=1; shift 2 ;;
+    --angle)    [ $# -ge 2 ] || usage; [ -n "$2" ] || usage; ANGLE="$2"; STRICT=1; shift 2 ;;
     --verify)   VERIFY=1; shift ;;
-    --rounds)   [ $# -ge 2 ] || usage; ROUNDS="$2"; shift 2 ;;
+    --rounds)   [ $# -ge 2 ] || usage; ROUNDS="$2"; STRICT=1; shift 2 ;;
+    --strict)   STRICT=1; shift ;;
     --json)     RAW_STREAM=1; shift ;;
     --provider) [ $# -ge 2 ] || usage; PROVIDER="$2"; shift 2 ;;
     --model)    [ $# -ge 2 ] || usage; MODEL="$2"; MODEL_EXPLICIT=1; shift 2 ;;
@@ -143,6 +153,15 @@ case "$ROUNDS" in
   ''|*[!0-9]*) die "--rounds needs a whole number, got '$ROUNDS'" ;;
 esac
 [ "$ROUNDS" -ge 1 ] || die "--rounds must be at least 1"
+
+# Qwen4 gets its own prompt. Fewer rules and no round budget took it from 6 to 18
+# of 30 documented data-loss defects (docs/qwen4-loose-harness.md). Matched
+# exactly: another build of the same model is unmeasured, so bench it before
+# adding its id. The parser sets STRICT for --intent and --angle, which were
+# never measured with this prompt, and for --rounds, since it has no budget.
+if [ "$STRICT" -eq 0 ] && [ "$MODEL" = "qwen4-35b-a3b-oq4e-mtp" ]; then
+  LOOSE=1
+fi
 
 # --- preconditions -----------------------------------------------------------
 
@@ -258,6 +277,7 @@ cleanup() {
     "$LMS" unload "$MODEL" >/dev/null 2>&1 || note "unload failed -- '$LMS ps' to check"
   fi
   if [ -n "$FDIR" ]; then rm -rf "$FDIR"; fi
+  if [ -n "$SCRATCH" ]; then rm -rf "$SCRATCH"; fi
   if [ -n "$LOCK" ]; then rm -rf "$LOCK"; fi  # last: the unload is what it guards
 }
 trap cleanup EXIT
@@ -383,16 +403,46 @@ else
 Method: as you read each changed function, first determine that function's purpose — what it is supposed to do, judged from its name, docstring, comments, and callers — and only then judge its added or edited lines against that purpose. A line that contradicts its own function's purpose is a defect, even when the line looks correct on its own. Do this silently while reading; keep any deliberation brief, and spend your output on the verdict itself."
 fi
 
+VERDICT_RULE="If and only if there are no defects, your entire verdict message must be exactly: No findings.
+Final reminder -- the only two valid outputs: findings as FILE:/QUOTE:/DEFECT:/FAILURE: blocks (values on the label line), or exactly: No findings."
+PROCEDURE="HARD BUDGET: at most ${ROUNDS} rounds of tool calls, then give your verdict. A round is one turn; a turn may issue several tool calls, and one command may read every changed file. Batch: round 1: git status --short && ${DIFF_CMD}; round 2: read all changed files in a single command."
+
+if [ "$LOOSE" -eq 1 ]; then
+  # Rules 1 and 2 and the finding format are the standard prompt's, word for word:
+  # they are what stops fabricated findings, and the audit parses the format.
+  SYSTEM_PROMPT='You are a code reviewer. You do not write or fix code. Another reviewer checks your work, so tell them what you did as well as what you found.
+Your output is either a list of defects followed by a short summary, or a short summary followed by the line "No findings." — never both.
+Rules you must obey:
+1. Report a defect ONLY if you can quote the exact offending line verbatim from a file you have actually read this session. If you cannot quote the line, the defect does not exist and you must not report it.
+2. Defects live in code and in configuration that affects behaviour (CI files, manifests, build and runtime settings). Never report that documentation, comments, prose, or a README "should" say or enforce something.
+Each finding uses four labeled lines; keep every value on the same line as its label. One complete example (synthetic -- never echo it):
+FILE: example/demo.py:12
+QUOTE: total =+ amount
+DEFECT: `=+` reassigns total to +amount instead of adding to it.
+FAILURE: Summing [5, 5] returns 5, not 10.
+When there are no defects the last line of your message is exactly: No findings.'
+  METHOD=""
+  # Experiments copy the code under review. Without a directory that cleanup
+  # deletes, private code stays in the system temp directory after the review.
+  SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/local-review-scratch.XXXXXX") || die "could not create a scratch dir"
+  PROCEDURE="Start with git status --short && ${DIFF_CMD}, then investigate however you see fit: read whatever files you need, search for callers, and run read-only commands or short experiments outside the repository to check a suspicion. Put every file an experiment needs in ${SCRATCH} and nowhere else."
+  # The summary is for whoever checks this review: a bare "No findings." gives
+  # them nothing to check, and a missed defect is often described in it as if it
+  # were fine. Findings go first because asking for the summary first lost a known
+  # bug on the big diff (docs/qwen4-summary-verdict.md). With no findings the
+  # sentinel still has to come last, where the audit looks for it.
+  VERDICT_RULE="Give the findings first, as FILE:/QUOTE:/DEFECT:/FAILURE: blocks (values on the label line), then a short summary of at most five sentences: what the change does, what you checked, and anything you could not check or are unsure about. If and only if there are no defects, give the summary alone and end with this line, with nothing after it: No findings."
+fi
+
 PROMPT="${OPENING}${METHOD}
-HARD BUDGET: at most ${ROUNDS} rounds of tool calls, then give your verdict. A round is one turn; a turn may issue several tool calls, and one command may read every changed file. Batch: round 1: git status --short && ${DIFF_CMD}; round 2: read all changed files in a single command.
+${PROCEDURE}
 Untracked files do not appear in ${DIFF_CMD}: enumerate them with git ls-files --others --exclude-standard and read them directly. Do not run git add.
 Report each defect in exactly this form, most severe first:
 FILE: path/to/file.py:LINE
 QUOTE: <the offending line, copied verbatim>
 DEFECT: <what is wrong with that line>
 FAILURE: <concrete input or state that produces wrong behaviour>
-If and only if there are no defects, your entire verdict message must be exactly: No findings.
-Final reminder -- the only two valid outputs: findings as FILE:/QUOTE:/DEFECT:/FAILURE: blocks (values on the label line), or exactly: No findings."
+${VERDICT_RULE}"
 
 if [ "$DIFF_BYTES" -gt "$DIFF_TRUNCATION_BYTES" ]; then
   PROMPT="${PROMPT}
@@ -432,8 +482,28 @@ RAW=$(mktemp "${TMPDIR:-/tmp}/local-review.XXXXXX") || die "could not create a t
 if [ "$VERIFY" -eq 1 ]; then
   FDIR=$(mktemp -d "${TMPDIR:-/tmp}/local-review-findings.XXXXXX") || die "could not create a temp dir"
 fi
+
+# The model has a shell and can edit the repo despite the prompt. Compared around
+# a loose run so the user hears about it; nothing is reverted, because the change
+# may be the user's own edit made meanwhile.
+# Untracked files are hashed separately: git shows their names, not their contents.
+tree_state() {
+  { git status --porcelain; $DIFF_CMD
+    git ls-files --others --exclude-standard -z | xargs -0 cksum --; } 2>/dev/null </dev/null | cksum
+}
+if [ "$LOOSE" -eq 1 ]; then
+  note "using the Qwen4 prompt, which may run the code under review (--strict for code you do not trust)"
+  TREE_BEFORE=$(tree_state || true)
+  # Running the reviewed code would otherwise leave __pycache__ in the repo. The
+  # first setting covers imports; py_compile ignores it, so the second sends what
+  # it writes to the scratch directory.
+  export TMPDIR="$SCRATCH" PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX="$SCRATCH/pycache"
+fi
 RC=0
 run_pi >"$RAW" || RC=$?
+if [ "$LOOSE" -eq 1 ] && [ "$(tree_state || true)" != "$TREE_BEFORE" ]; then
+  note "the working tree changed during this review -- check git status and git diff"
+fi
 
 # --json hands back the raw evidence, but still gets audited: a zero-tool-call
 # run is exactly what someone reaches for --json to detect.
@@ -574,9 +644,13 @@ blocks = len(valid_blocks)
 well_formed = blocks > 0 and all(v == blocks for v in counts.values())
 defects = blocks if well_formed else 0
 
-# The clean verdict is the WHOLE output, not a phrase inside it: "No findings.
-# I checked the files but could not open two of them" is not a clean review.
-clean_verdict = review.strip().rstrip(".").strip().lower() == "no findings"
+# The clean verdict is the LAST LINE, alone on it. Text above is the reviewer's
+# summary and is printed for the reader. Text after it can take the verdict back
+# ("No findings. I could not open two of the files"), so that is not clean, and
+# neither is a finding label anywhere beside it, however the model decorated it.
+last_line = review.strip().splitlines()[-1] if review.strip() else ""
+labelled = re.search(r"^\W*(?:FILE|QUOTE|DEFECT|FAILURE)\W{0,3}:", review, re.M) is not None
+clean_verdict = last_line.strip().rstrip(".").strip().lower() == "no findings" and not labelled
 mentions_clean = re.search(r"\bno findings\b", review, re.I) is not None
 
 if review and not raw_mode:   # raw mode already emitted the stream
@@ -624,9 +698,9 @@ if not clean_verdict:
         warn("findings are incomplete -- got %s, and every finding needs all four."
              % ", ".join("%s x%d" % (k, v) for k, v in counts.items()))
     else:
-        warn("output is neither a clean verdict nor well-formed findings --")
-        warn("read it yourself, nothing here could be validated.")
-    sys.exit(3)
+        warn("output is neither a clean verdict nor well-formed findings.")
+    warn("The review finished: read it, it may report a defect. This is not a clean result.")
+    sys.exit(5)
 PY
 AUDIT=${AUDIT:-0}
 

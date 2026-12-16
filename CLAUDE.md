@@ -87,14 +87,17 @@ a failure that was measured, not anticipated:
 
 ### The exit contract
 
-`0` clean · `1` error · `2` usage · `3` the verdict cannot be trusted · `4`
-defects reported. **Only 0 means clean.** With `--verify`, an exit 0 can also
+`0` clean · `1` error · `2` usage · `3` no usable review happened · `4`
+defects reported · `5` finished, but a reader has to sort it. **Only 0 means clean.** With `--verify`, an exit 0 can also
 mean "every finding was refuted by the verifier pass" — the refuted blocks and
-reasons are printed above the verdict either way (docs/verify-flag.md). A 3 covers every way a run can look
-clean without being one: no tool call *succeeded* (one that merely started
+reasons are printed above the verdict either way (docs/verify-flag.md). A 3 means there is nothing
+to read: no tool call *succeeded* (one that merely started
 proves nothing), the verdict message did not finish (`stopReason != stop` or
-`isError`), an empty response, a half-emitted finding block, or `No findings.`
-with text trailing it.
+`isError`), or the response was empty. A 5 covers prose, incomplete or
+fabricated finding blocks, and text after `No findings.`. Clean needs
+`No findings.` alone on the last line with no finding label in the output; a
+summary above it is allowed, because a stronger model checks these reviews and
+needs to see what was looked at (docs/qwen4-summary-verdict.md).
 
 Two invariants inside the audit that are easy to break by "simplifying":
 
@@ -140,6 +143,13 @@ list and the evidence.
   the "silently … spend your output on the verdict" clause is what stops the
   analysis flooding the thinking channel until the generation cap eats the
   verdict — a phrasing without it produced no-verdict runs.
+- **Qwen4 is the one exception to the budget and Method rules above.**
+  `qwen4-35b-a3b-oq4e-mtp` gets a looser prompt that keeps only rules 1 and 2
+  and asks for the findings, then a short summary (docs/qwen4-loose-harness.md,
+  docs/qwen4-findings-first.md). Keep that order: with the summary first it
+  lost a known bug on the big diff (docs/qwen4-summary-verdict.md). Do not
+  extend it to another model or build without benching it there. It may run the code under review, so `--strict` has to keep
+  selecting the standard prompt.
 - **`--exclude-tools edit,write` is advisory.** pi has no OS-enforced sandbox and
   its bash tool can still write. For untrusted diffs use
   `codex exec --sandbox read-only`.

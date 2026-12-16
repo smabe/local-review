@@ -222,8 +222,9 @@ a convention, and this paragraph is the convention.
 `label item run verdict truth gating secs agree status date sha`
 
 - **exit** is `review.sh`'s own exit code: `0` clean · `1` error · `2` usage ·
-  `3` the verdict cannot be trusted · `4` defects reported. `124` is the
-  watchdog. **Only 0 means clean, and a 3 is not a pass.**
+  `3` no usable review · `4` defects reported · `5` finished but neither clean
+  nor well-formed findings. Rows before 2026-12-15 record a 5 as a 3. `124` is
+  the watchdog. **Only 0 means clean, and a 3 or a 5 is not a pass.**
 - **nfind** is the audit's own validated finding count, parsed from its stderr
   footer — not something this harness counts independently.
 - **found** is the catch: the planted line was quoted in a `QUOTE:` line AND the

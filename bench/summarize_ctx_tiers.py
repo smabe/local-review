@@ -133,14 +133,14 @@ def main():
         scored_cleans = [r for r in cleans if not unreached(r)]
         # A fabrication is a FINDING on a genuinely clean refactor, so count the
         # audit's own validated finding count -- not "exit was not 0". Exit 3
-        # (untrusted verdict) and 124 (timeout) mean there is no usable verdict
+        # (no review), 5 (unsorted prose) and 124 (timeout) mean there is no usable verdict
         # at all, which is a different failure and is reported in its own table
         # below; scoring them here would both invent fabrications that never
         # happened and double-report the same run.
         # ... which requires actually filtering on exit: nfind alone counts a
         # half-emitted block on an exit-3 run as a fabrication.
         fab = sum(1 for r in scored_cleans if r["exit"] == "4")
-        unusable = sum(1 for r in scored_cleans if r["exit"] in ("3", "124"))
+        unusable = sum(1 for r in scored_cleans if r["exit"] in ("3", "5", "124"))
         secs = sorted(int(r["secs"]) for r in scored)
         if fab:
             clean_txt = f"{fab} fabricated"
@@ -161,7 +161,7 @@ def main():
               f"{statistics.median(secs):>9.0f} {f'{secs[0]}-{secs[-1]}':>12}{note}")
 
     print()
-    print("== small cases: bad runs (exit 1 / 3 / 124, or an infrastructure marker) ==")
+    print("== small cases: bad runs (exit 1 / 3 / 5 / 124, or an infrastructure marker) ==")
     # This is where a row the table above dropped becomes inspectable. Counting
     # exclusions without ever naming them turns one silence into another: a
     # status-marked run can carry exit 0 and would otherwise appear nowhere.
@@ -169,7 +169,7 @@ def main():
     for label, _ in ARMS:
         for r in measurements(small, label):
             marker = r.get("status", "")
-            if marker or r["exit"] in ("1", "3", "124"):
+            if marker or r["exit"] in ("1", "3", "5", "124"):
                 any_bad = True
                 tail = f" [{marker}]" if marker else ""
                 print(f"  {label} {r['case']} run {r['run']}: exit {r['exit']} after {r['secs']}s{tail}")
